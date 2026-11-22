@@ -1,0 +1,520 @@
+package io.github.alerrandrov.locmyphone
+
+import android.app.AlarmManager
+import android.app.KeyguardManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.location.Location
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.telephony.CarrierConfigManager
+import android.util.Log
+import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executors
+
+/**
+ * Serviço em primeiro plano que fica sempre rodando:
+ *  - recebe comandos do Telegram (long polling) e por SMS;
+ *  - monitora troca de SIM, modo avião, Wi-Fi e conectividade;
+ *  - no modo furto, força a conexão e envia a localização periodicamente
+ *    (Telegram quando online, SMS para o número de confiança quando offline).
+ */
+class GuardService : Service() {
+
+    companion object {
+        const val TAG = "LocMyPhone"
+        const val ACTION_START = "start"
+        const val ACTION_EXEC = "exec"
+        const val ACTION_TICK = "tick"
+        const val ACTION_PHOTO = "photo"
+        const val ACTION_INTRUDER = "intruder"
+        const val ACTION_ALERT = "alert"
+        const val EXTRA_CMD = "cmd"
+        const val EXTRA_SMS_FROM = "sms_from"
+        const val EXTRA_PATH = "path"
+        const val EXTRA_TEXT = "text"
+        const val EXTRA_CAPTION = "caption"
+
+        private const val CHANNEL = "guard"
+        private const val NOTIF_ID = 1
+
+        @Volatile
+        var running = false
+            private set
+
+        fun start(ctx: Context, action: String = ACTION_START, extras: (Intent) -> Unit = {}) {
+            val i = Intent(ctx, GuardService::class.java).setAction(action)
+            extras(i)
+            try {
+                ctx.startForegroundService(i)
+            } catch (e: Exception) {
+                Log.w(TAG, "Não foi possível iniciar o serviço", e)
+            }
+        }
+
+        fun stop(ctx: Context) {
+            ctx.stopService(Intent(ctx, GuardService::class.java))
+        }
+    }
+
+    private lateinit var prefs: Prefs
+    private val main = Handler(Looper.getMainLooper())
+    private val pool = Executors.newCachedThreadPool()
+    private val outbox = ConcurrentLinkedQueue<() -> Unit>()
+    private lateinit var commands: Commands
+    @Volatile private var stopping = false
+    private var pollThread: Thread? = null
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
+
+    // ---------------------------------------------------------------- ciclo de vida
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        running = true
+        prefs = Prefs(this)
+        commands = Commands(this)
+        goForeground()
+        registerMonitors()
+        startPolling()
+        pool.execute { Enforcer.applyBaseline(this) }
+        if (Enforcer.isDeviceOwner(this) && prefs.blockQsLocked) {
+            val km = getSystemService(KeyguardManager::class.java)
+            if (km.isKeyguardLocked || prefs.stolen) Enforcer.setStatusBarDisabled(this, true)
+        }
+        main.postDelayed({ checkSim() }, 30_000)
+        if (prefs.stolen || prefs.trackIntervalMin > 0) scheduleTick(60_000)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        goForeground()
+        when (intent?.action) {
+            ACTION_EXEC -> {
+                val cmd = intent.getStringExtra(EXTRA_CMD) ?: return START_STICKY
+                val from = intent.getStringExtra(EXTRA_SMS_FROM)
+                val reply = if (from != null) SmsReply(from) else TgReply()
+                pool.execute { withWakeLock { commands.handle(cmd, reply) } }
+            }
+            ACTION_TICK -> onTick()
+            ACTION_PHOTO -> {
+                val path = intent.getStringExtra(EXTRA_PATH)
+                val text = intent.getStringExtra(EXTRA_TEXT)
+                val caption = intent.getStringExtra(EXTRA_CAPTION) ?: "📷"
+                pool.execute {
+                    if (path != null) sendPhoto(File(path), caption) else tg("📷 Foto falhou: $text")
+                }
+            }
+            ACTION_INTRUDER -> pool.execute { withWakeLock { onIntruder() } }
+            ACTION_ALERT -> intent.getStringExtra(EXTRA_TEXT)?.let { t -> pool.execute { alert(t, t) } }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        running = false
+        stopping = true
+        pollThread?.interrupt()
+        runCatching { unregisterReceiver(monitor) }
+        netCallback?.let { cb ->
+            runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(cb) }
+        }
+        cancelTick()
+        pool.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun goForeground() {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(CHANNEL) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL, "Proteção ativa", NotificationManager.IMPORTANCE_MIN).apply {
+                    setShowBadge(false)
+                },
+            )
+        }
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_shield)
+            .setContentTitle(if (prefs.stolen) "Modo furto ativo" else "Proteção ativa")
+            .setContentIntent(open)
+            .setOngoing(true)
+            .build()
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val withLocation = if (Build.VERSION.SDK_INT >= 34) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                } else ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                try {
+                    startForeground(NOTIF_ID, n, withLocation)
+                } catch (e: Exception) {
+                    // Tipo "location" exige permissão de localização no momento do início.
+                    val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+                    startForeground(NOTIF_ID, n, type)
+                }
+            } else {
+                startForeground(NOTIF_ID, n)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "startForeground falhou", e)
+        }
+    }
+
+    fun refreshNotification() = main.post { goForeground() }
+
+    private inline fun withWakeLock(block: () -> Unit) {
+        val wl = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LocMyPhone:cmd")
+        wl.acquire(3 * 60_000L)
+        try {
+            block()
+        } catch (e: Exception) {
+            Log.e(TAG, "erro", e)
+        } finally {
+            if (wl.isHeld) wl.release()
+        }
+    }
+
+    // ---------------------------------------------------------------- Telegram
+
+    private fun startPolling() {
+        pollThread = Thread({ pollLoop() }, "tg-poll").apply { start() }
+    }
+
+    private fun pollLoop() {
+        var backoff = 5_000L
+        while (!stopping) {
+            try {
+                val token = prefs.botToken
+                if (token.isBlank() || !Device.online(this)) {
+                    Thread.sleep(15_000)
+                    continue
+                }
+                val updates = Telegram.getUpdates(token, prefs.tgOffset, 50)
+                backoff = 5_000L
+                flushOutbox()
+                for (i in 0 until updates.length()) {
+                    val u = updates.getJSONObject(i)
+                    prefs.tgOffset = u.getLong("update_id") + 1
+                    val msg = u.optJSONObject("message") ?: continue
+                    val chat = msg.getJSONObject("chat").getLong("id").toString()
+                    val text = msg.optString("text", "").trim()
+                    if (prefs.chatId.isBlank()) {
+                        runCatching {
+                            Telegram.sendMessage(token, chat, "Seu chat ID é: $chat\nCole esse número no app Loc My Phone.")
+                        }
+                        continue
+                    }
+                    if (chat != prefs.chatId) {
+                        Log.w(TAG, "Mensagem ignorada de chat não autorizado $chat")
+                        continue
+                    }
+                    if (text.isEmpty()) continue
+                    pool.execute { withWakeLock { commands.handle(text, TgReply()) } }
+                }
+            } catch (e: InterruptedException) {
+                return
+            } catch (e: Exception) {
+                Log.w(TAG, "poll: ${e.message}")
+                try {
+                    Thread.sleep(backoff)
+                } catch (ie: InterruptedException) {
+                    return
+                }
+                backoff = (backoff * 2).coerceAtMost(120_000L)
+            }
+        }
+    }
+
+    /** Envia ao Telegram; se falhar, guarda para reenviar quando a internet voltar. */
+    private fun deliver(action: () -> Unit): Boolean {
+        if (!prefs.telegramReady) return false
+        return try {
+            action()
+            true
+        } catch (e: Exception) {
+            if (outbox.size < 100) outbox.add(action)
+            false
+        }
+    }
+
+    private fun flushOutbox() {
+        while (true) {
+            val a = outbox.peek() ?: return
+            try {
+                a()
+                outbox.poll()
+            } catch (e: Exception) {
+                return
+            }
+        }
+    }
+
+    fun tg(text: String): Boolean = deliver { Telegram.sendMessage(prefs.botToken, prefs.chatId, text) }
+
+    fun tgLocation(l: Location): Boolean =
+        deliver { Telegram.sendLocation(prefs.botToken, prefs.chatId, l.latitude, l.longitude) }
+
+    fun sendPhoto(f: File, caption: String): Boolean = deliver {
+        Telegram.sendPhoto(prefs.botToken, prefs.chatId, f, caption)
+        f.delete()
+    }
+
+    /** Alerta automático: Telegram se der; senão SMS ao número de confiança. */
+    fun alert(tgText: String, smsText: String) {
+        val sent = tg(tgText) // se falhar, fica na fila para quando a internet voltar
+        if (!sent && prefs.trustedNumber.isNotBlank()) Sms.send(this, prefs.trustedNumber, smsText)
+    }
+
+    interface Reply {
+        val isSms: Boolean
+        fun text(s: String)
+        fun location(l: Location?)
+        val tag: String
+    }
+
+    inner class TgReply : Reply {
+        override val isSms = false
+        override val tag = "tg"
+        override fun text(s: String) { tg(s) }
+        override fun location(l: Location?) {
+            if (l != null) tgLocation(l)
+            tg(Locator.describe(l, sms = false) + "\n🔋 " + Device.battery(this@GuardService))
+        }
+    }
+
+    inner class SmsReply(val number: String) : Reply {
+        override val isSms = true
+        override val tag = number
+        override fun text(s: String) { Sms.send(this@GuardService, number, s.take(600)) }
+        override fun location(l: Location?) {
+            text(Locator.describe(l, sms = true) + " bat " + Device.battery(this@GuardService))
+            // Também manda ao Telegram (fica na fila se offline).
+            if (l != null && prefs.telegramReady) {
+                tgLocation(l)
+                tg("Localização pedida por SMS de $number\n" + Locator.describe(l, sms = false))
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- modo furto e rastreamento
+
+    fun enterStolen(reason: String) {
+        prefs.stolen = true
+        refreshNotification()
+        val r = Enforcer.enterStolen(this)
+        scheduleTick(3_000)
+        alert("🚨 MODO FURTO ATIVADO ($reason)\n$r", "LocMyPhone: MODO FURTO ativado ($reason)")
+    }
+
+    fun exitStolen() {
+        prefs.stolen = false
+        prefs.failedCount = 0
+        Enforcer.exitStolen(this)
+        refreshNotification()
+        if (prefs.trackIntervalMin > 0) scheduleTick(prefs.trackIntervalMin * 60_000L) else cancelTick()
+    }
+
+    fun setTracking(minutes: Int) {
+        prefs.trackIntervalMin = minutes
+        if (minutes > 0) scheduleTick(2_000) else if (!prefs.stolen) cancelTick()
+    }
+
+    private fun tickIntent() = PendingIntent.getForegroundService(
+        this, 1, Intent(this, GuardService::class.java).setAction(ACTION_TICK),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun scheduleTick(delayMs: Long) {
+        val am = getSystemService(AlarmManager::class.java)
+        am.setAndAllowWhileIdle(
+            AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, tickIntent(),
+        )
+    }
+
+    private fun cancelTick() {
+        getSystemService(AlarmManager::class.java).cancel(tickIntent())
+    }
+
+    private fun onTick() {
+        val minutes = when {
+            prefs.stolen -> prefs.reportIntervalMin
+            prefs.trackIntervalMin > 0 -> prefs.trackIntervalMin
+            else -> return
+        }
+        scheduleTick(minutes * 60_000L)
+        pool.execute {
+            withWakeLock {
+                if (prefs.stolen) {
+                    if (Enforcer.isAirplaneOn(this) || !Device.online(this)) Enforcer.forceConnectivity(this)
+                }
+                val loc = Locator.current(this, 40_000)
+                val online = Device.online(this)
+                val header = if (prefs.stolen) "🚨 Modo furto" else "⏱ Rastreamento"
+                if (online) {
+                    if (loc != null) tgLocation(loc)
+                    tg("$header\n" + Locator.describe(loc, sms = false) +
+                        "\n🔋 ${Device.battery(this)} | 🌐 ${Device.networkName(this)}")
+                } else if (prefs.stolen && prefs.trustedNumber.isNotBlank()) {
+                    val now = System.currentTimeMillis()
+                    if (now - prefs.lastSmsReport >= prefs.smsIntervalMin * 60_000L) {
+                        prefs.lastSmsReport = now
+                        Sms.send(this, prefs.trustedNumber,
+                            "LocMyPhone FURTO (offline): " + Locator.describe(loc, sms = true) + " bat " + Device.battery(this))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun onIntruder() {
+        val n = prefs.failedCount
+        tg("⚠️ $n tentativas erradas de desbloqueio!")
+        requestPhoto(front = true, caption = "📷 Possível intruso ($n senhas erradas)")
+        if (prefs.autoStolenFailed) {
+            if (!prefs.stolen) enterStolen("$n senhas erradas")
+        } else {
+            val loc = Locator.current(this, 30_000)
+            if (loc != null) tgLocation(loc)
+            tg(Locator.describe(loc, sms = false))
+        }
+    }
+
+    /** Abre a CaptureActivity sobre a tela de bloqueio para tirar a foto. */
+    fun requestPhoto(front: Boolean, caption: String): String {
+        val i = Intent(this, CaptureActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            .putExtra(CaptureActivity.EXTRA_FRONT, front)
+            .putExtra(EXTRA_CAPTION, caption)
+        return try {
+            startActivity(i)
+            if (Device.canLaunchFromBackground(this)) "Tirando foto…"
+            else "Tirando foto… (sem a permissão de sobreposição pode não funcionar com o app em segundo plano)"
+        } catch (e: Exception) {
+            "Falhou ao abrir a câmera: ${e.message}"
+        }
+    }
+
+    fun showMessage(text: String): String {
+        val i = Intent(this, MessageActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(MessageActivity.EXTRA_TEXT, text)
+        return try {
+            startActivity(i)
+            "Mensagem exibida na tela."
+        } catch (e: Exception) {
+            "Falhou: ${e.message}"
+        }
+    }
+
+    // ---------------------------------------------------------------- monitores
+
+    private val monitor = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_AIRPLANE_MODE_CHANGED -> {
+                    if (prefs.stolen && Enforcer.isAirplaneOn(ctx)) {
+                        pool.execute { Enforcer.airplaneOff(ctx); Enforcer.forceConnectivity(ctx) }
+                    }
+                }
+                WifiManager.WIFI_STATE_CHANGED_ACTION -> {
+                    val state = intent.getIntExtra(WifiManager.EXTRA_WIFI_STATE, -1)
+                    if (prefs.stolen && state == WifiManager.WIFI_STATE_DISABLED) {
+                        pool.execute { Enforcer.setWifi(ctx, true) }
+                    }
+                }
+                Intent.ACTION_SCREEN_OFF -> {
+                    if (prefs.blockQsLocked || prefs.stolen) Enforcer.setStatusBarDisabled(ctx, true)
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    prefs.failedCount = 0
+                    if (!prefs.stolen) Enforcer.setStatusBarDisabled(ctx, false)
+                }
+                "android.intent.action.SIM_STATE_CHANGED",
+                CarrierConfigManager.ACTION_CARRIER_CONFIG_CHANGED -> {
+                    main.removeCallbacks(simCheckRunnable)
+                    main.postDelayed(simCheckRunnable, 15_000)
+                }
+            }
+        }
+    }
+
+    private val simCheckRunnable = Runnable { checkSim() }
+
+    private fun registerMonitors() {
+        val f = IntentFilter().apply {
+            addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction("android.intent.action.SIM_STATE_CHANGED")
+            addAction(CarrierConfigManager.ACTION_CARRIER_CONFIG_CHANGED)
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(monitor, f, Context.RECEIVER_EXPORTED)
+        else registerReceiver(monitor, f)
+
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                pool.execute {
+                    Thread.sleep(3_000)
+                    flushOutbox()
+                    if (prefs.stolen) {
+                        val loc = Locator.current(this@GuardService, 30_000)
+                        if (loc != null) tgLocation(loc)
+                        tg("🌐 Aparelho voltou a ficar online (${Device.networkName(this@GuardService)})\n" +
+                            Locator.describe(loc, sms = false))
+                    }
+                }
+            }
+        }
+        runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(cb) }
+            .onSuccess { netCallback = cb }
+    }
+
+    private fun checkSim() {
+        if (!prefs.enabled) return
+        val fp = Device.simFingerprint(this) ?: return
+        if (!prefs.simKnown) {
+            prefs.simFingerprint = fp
+            prefs.simKnown = true
+            return
+        }
+        if (fp == prefs.simFingerprint) return
+        prefs.simFingerprint = fp
+        pool.execute {
+            withWakeLock {
+                val desc = Device.simDescription(this)
+                if (fp.isEmpty()) {
+                    alert("⚠️ O chip (SIM) foi REMOVIDO!", "LocMyPhone: chip removido do aparelho")
+                } else {
+                    alert("⚠️ Chip (SIM) TROCADO! Novo chip: $desc",
+                        "LocMyPhone: chip trocado. Novo: $desc")
+                    // Este SMS sai pelo chip novo: o número do remetente revela o chip do ladrão.
+                    if (prefs.trustedNumber.isNotBlank()) {
+                        Sms.send(this, prefs.trustedNumber,
+                            "LocMyPhone: este SMS foi enviado pelo NOVO chip colocado no seu aparelho ($desc).")
+                    }
+                }
+                if (prefs.autoStolenSim && !prefs.stolen) enterStolen("troca de SIM")
+            }
+        }
+    }
+}

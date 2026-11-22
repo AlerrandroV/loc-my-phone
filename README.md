@@ -29,6 +29,7 @@ de adb sem root.
 | Microfone | Grava áudio por N segundos e envia ao Telegram |
 | Canal de notificações | Espelha as notificações do aparelho no Telegram (ver códigos de SMS/apps) |
 | Termux | Roda comandos no ambiente do Termux (RUN_COMMAND) e devolve a saída |
+| Remover apps no furto | Desinstala (ou limpa/oculta) apps sensíveis — mensagens, banco — ao entrar em modo furto |
 | Espelho SMS → Telegram | Todo comando recebido por SMS e sua resposta aparecem também no Telegram |
 
 ### Comandos
@@ -69,6 +70,7 @@ audio [seg]         grava o microfone (padrão 15 s) e envia ao Telegram
 galeria             lista as mídias recentes
 galeria <nº>        envia a mídia nº (fotos <nº> / videos <nº> para filtrar)
 notificacoes on|off espelha as notificações do aparelho no Telegram
+remover             remove já os apps sensíveis configurados
 termux <comando>    executa no ambiente do Termux
 ```
 
@@ -192,6 +194,19 @@ Para o comando `termux`:
    ```
 3. Pronto: `termux <comando>` roda no ambiente do Termux (com os pacotes instalados lá) e a saída volta
    pelo Telegram.
+
+### Apps removidos no furto
+
+Na tela do app, seção **"Apps a remover no furto"**, toque em **Escolher apps…** e marque os apps sensíveis
+(WhatsApp, apps de banco, e-mail…). Ao entrar no modo furto, eles são tratados assim:
+
+- **Com Shizuku ativo ou root:** o app é **desinstalado** (`pm uninstall --user 0`), apagando app e dados.
+  Desmarque "Desinstalar" para apenas **limpar os dados** (`pm clear`) e deslogar, sem remover.
+- **Só com Device Owner (sem Shizuku/root):** os dados são apagados e o app é **ocultado**; ao sair do modo
+  furto (`normal`), os ocultados reaparecem (os desinstalados, não — precisam ser reinstalados).
+- **Sem nenhum desses:** não é possível remover apps de terceiros; o app avisa.
+
+Também dá para disparar na hora com o comando `remover`. A remoção acontece uma vez ao entrar no furto.
 
 ### Acesso a notificações
 

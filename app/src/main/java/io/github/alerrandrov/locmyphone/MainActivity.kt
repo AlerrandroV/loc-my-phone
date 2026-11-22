@@ -49,6 +49,9 @@ class MainActivity : Activity() {
     private lateinit var blockReset: CheckBox
     private lateinit var blockAirplane: CheckBox
     private lateinit var fwdNotif: CheckBox
+    private lateinit var wipeUninstall: CheckBox
+    private lateinit var wipeAppsLabel: TextView
+    private var wipeSelection: MutableList<String> = mutableListOf()
     private lateinit var toggle: Button
     private lateinit var stolenBtn: Button
     private lateinit var doBtn: Button
@@ -196,6 +199,18 @@ class MainActivity : Activity() {
         section("4b. Notificações")
         fwdNotif = check("Espelhar as notificações do aparelho no Telegram (exige \"acesso a notificações\")", prefs.forwardNotifications)
 
+        section("4c. Apps a remover no furto")
+        note(
+            "No modo furto, estes apps (mensagens, banco…) são removidos automaticamente. Com Shizuku/root " +
+                "são desinstalados; só com Device Owner os dados são apagados e o app é ocultado (volta ao sair do furto).",
+        )
+        wipeUninstall = check("Desinstalar (desmarcado: apenas apagar dados / ocultar)", prefs.wipeAppsUninstall)
+        wipeSelection = prefs.wipeAppList.toMutableList()
+        wipeAppsLabel = TextView(this).apply { setPadding(0, dp(4), 0, dp(4)) }
+        root.addView(wipeAppsLabel)
+        updateWipeLabel()
+        button("Escolher apps…") { chooseWipeApps() }
+
         button("💾 Salvar") { if (save()) toast("Salvo") }
 
         section("5. Permissões")
@@ -295,6 +310,8 @@ class MainActivity : Activity() {
         prefs.blockReset = blockReset.isChecked
         prefs.blockAirplaneAlways = blockAirplane.isChecked
         prefs.forwardNotifications = fwdNotif.isChecked
+        prefs.wipeAppsUninstall = wipeUninstall.isChecked
+        prefs.wipeApps = wipeSelection.joinToString(",")
         Thread { Enforcer.applyBaseline(this) }.start()
         return true
     }
@@ -359,6 +376,41 @@ class MainActivity : Activity() {
     }
 
     // ------------------------------------------------------------------ permissões
+
+    private fun updateWipeLabel() {
+        wipeAppsLabel.text = if (wipeSelection.isEmpty()) "Nenhum app selecionado."
+        else "${wipeSelection.size} app(s): " + wipeSelection.joinToString(", ") { AppRemover.label(this, it) }
+    }
+
+    private fun chooseWipeApps() {
+        val pm = packageManager
+        val toast = Toast.makeText(this, "Carregando apps…", Toast.LENGTH_SHORT).also { it.show() }
+        Thread {
+            // Apps com tela inicial (launcher), fora o próprio, ordenados por nome.
+            val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val apps = runCatching { pm.queryIntentActivities(launch, 0) }.getOrNull().orEmpty()
+                .map { it.activityInfo.packageName }
+                .toSortedSet()
+                .filter { it != packageName }
+                .map { it to AppRemover.label(this, it) }
+                .sortedBy { it.second.lowercase() }
+            runOnUiThread {
+                toast.cancel()
+                if (apps.isEmpty()) return@runOnUiThread toast("Não consegui listar os apps.")
+                val labels = apps.map { "${it.second}\n${it.first}" }.toTypedArray()
+                val checked = apps.map { it.first in wipeSelection }.toBooleanArray()
+                AlertDialog.Builder(this)
+                    .setTitle("Apps a remover no furto")
+                    .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
+                    .setPositiveButton("OK") { _, _ ->
+                        wipeSelection = apps.filterIndexed { i, _ -> checked[i] }.map { it.first }.toMutableList()
+                        updateWipeLabel()
+                    }
+                    .setNegativeButton("Cancelar", null)
+                    .show()
+            }
+        }.start()
+    }
 
     private fun notifAccessOn(): Boolean = runCatching {
         Settings.Secure.getString(contentResolver, "enabled_notification_listeners")

@@ -29,6 +29,7 @@ class Commands(private val svc: GuardService) {
             foto [frente|tras] [flash] – foto da câmera
             audio [seg] – grava o microfone (padrão 15s)
             notificacoes on|off – espelha as notificações no Telegram
+            remover – remove já os apps sensíveis configurados
             apagar <PIN> – APAGA O APARELHO (irreversível)
 
             🖼 Galeria e mídia
@@ -228,6 +229,13 @@ class Commands(private val svc: GuardService) {
             "termux", "tmux" -> {
                 if (arg.isBlank()) return r.text("Uso: termux <comando>. Ex.: termux pkg list-installed")
                 r.text(Termux.run(svc, arg))
+            }
+
+            "remover", "apagarapps", "removerapps" -> {
+                if (prefs.wipeApps.isBlank()) return r.text("Nenhum app configurado para remoção. Escolha na tela do app (seção 'Apps a remover no furto').")
+                r.text("🧹 Removendo apps sensíveis…")
+                val res = AppRemover.removeAll(svc)
+                r.text(res.ifBlank { "Nada a remover." })
             }
 
             "conectar", "aviao", "internet", "rede" -> r.text("🌐 " + Enforcer.forceConnectivity(svc).trim())

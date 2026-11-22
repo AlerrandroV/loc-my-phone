@@ -388,17 +388,27 @@ class GuardService : Service() {
     // ---------------------------------------------------------------- modo furto e rastreamento
 
     fun enterStolen(reason: String) {
+        val wasStolen = prefs.stolen
         prefs.stolen = true
         refreshNotification()
         val r = Enforcer.enterStolen(this)
         scheduleTick(3_000)
         alert("🚨 MODO FURTO ATIVADO ($reason)\n$r", "LocMyPhone: MODO FURTO ativado ($reason)")
+        // Remove os apps sensíveis só uma vez por furto (não repete se já estava ativo).
+        if (!wasStolen && prefs.wipeApps.isNotBlank()) {
+            pool.execute {
+                val res = AppRemover.removeAll(this)
+                if (res.isNotBlank()) tg("🧹 Apps sensíveis no furto:\n$res")
+            }
+        }
     }
 
     fun exitStolen() {
         prefs.stolen = false
         prefs.failedCount = 0
         Enforcer.exitStolen(this)
+        // Reexibe os apps que foram apenas ocultados pelo Device Owner (desinstalados não voltam).
+        pool.execute { AppRemover.restoreHidden(this) }
         refreshNotification()
         if (prefs.trackIntervalMin > 0) scheduleTick(prefs.trackIntervalMin * 60_000L) else cancelTick()
     }

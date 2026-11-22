@@ -125,6 +125,7 @@ object Device {
             appendLine("🛰 GPS: ${if (lm.isLocationEnabled) "ligado" else "desligado"}")
             appendLine("💳 SIM: ${simDescription(ctx)}")
             appendLine("🚨 Modo furto: ${if (p.stolen) "ATIVO" else "desligado"}")
+            if (p.wipeAppList.isNotEmpty()) appendLine("🧹 Apps p/ remover no furto: ${p.wipeAppList.size}")
             appendLine("⏱ Rastreamento: ${if (p.trackIntervalMin > 0) "a cada ${p.trackIntervalMin} min" else "desligado"}")
             appendLine("🔐 Admin ${yn(Enforcer.isAdmin(ctx))} | Device Owner ${yn(Enforcer.isDeviceOwner(ctx))} | Shizuku ${yn(Shell.shizukuGranted())} | Root ${yn(Shell.rootAvailable())}")
             appendLine("❗ Senhas erradas seguidas: ${p.failedCount}")

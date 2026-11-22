@@ -53,6 +53,13 @@ class Prefs(ctx: Context) {
     var blockReset: Boolean get() = bool("block_reset", false); set(v) { putBool("block_reset", v) }
     var blockAirplaneAlways: Boolean get() = bool("block_airplane", false); set(v) { putBool("block_airplane", v) }
     var forwardNotifications: Boolean get() = bool("fwd_notif", false); set(v) { putBool("fwd_notif", v) }
+    /** Pacotes a remover no modo furto, separados por vírgula. */
+    var wipeApps: String get() = str("wipe_apps"); set(v) { putStr("wipe_apps", v) }
+    /** true = desinstalar; false = apenas limpar dados e ocultar (reversível). */
+    var wipeAppsUninstall: Boolean get() = bool("wipe_uninstall", true); set(v) { putBool("wipe_uninstall", v) }
+
+    val wipeAppList: List<String>
+        get() = wipeApps.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
     val telegramReady: Boolean get() = botToken.isNotBlank() && chatId.isNotBlank()
 }

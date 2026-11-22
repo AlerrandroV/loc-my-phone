@@ -197,6 +197,26 @@ object Enforcer {
         }
     }
 
+    /** Device Owner: limpa os dados de um app e o oculta. */
+    fun hideAndClear(ctx: Context, pkg: String): Boolean {
+        if (!isDeviceOwner(ctx)) return false
+        val cleared = runCatching {
+            if (Build.VERSION.SDK_INT >= 28) {
+                val latch = java.util.concurrent.CountDownLatch(1)
+                dpm(ctx).clearApplicationUserData(admin(ctx), pkg, { it.run() }) { _, _ -> latch.countDown() }
+                latch.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            true
+        }.getOrDefault(false)
+        val hidden = setHidden(ctx, pkg, true)
+        return cleared || hidden
+    }
+
+    fun setHidden(ctx: Context, pkg: String, hidden: Boolean): Boolean {
+        if (!isDeviceOwner(ctx) || pkg == ctx.packageName) return false
+        return runCatching { dpm(ctx).setApplicationHidden(admin(ctx), pkg, hidden); true }.getOrDefault(false)
+    }
+
     /** Remove todas as restrições e o status de Device Owner (para desinstalar o app). */
     @Suppress("DEPRECATION")
     fun releaseDeviceOwner(ctx: Context): String {

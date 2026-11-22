@@ -28,7 +28,11 @@ class CaptureActivity : Activity() {
 
     companion object {
         const val EXTRA_FRONT = "front"
+        const val EXTRA_FLASH = "flash"
     }
+
+    private var flash = false
+    private var hasFlash = false
 
     private lateinit var thread: HandlerThread
     private lateinit var handler: Handler
@@ -54,6 +58,7 @@ class CaptureActivity : Activity() {
             done(null, "sem permissão de câmera")
             return
         }
+        flash = intent.getBooleanExtra(EXTRA_FLASH, false)
         handler.post { open(intent.getBooleanExtra(EXTRA_FRONT, true)) }
     }
 
@@ -70,6 +75,7 @@ class CaptureActivity : Activity() {
             val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                 ?: return done(null, "câmera sem configuração")
             sensorOrientation = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+            hasFlash = ch.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
 
             val jpegSizes = map.getOutputSizes(ImageFormat.JPEG)
             val jpegSize = jpegSizes.filter { it.width <= 1920 }.maxByOrNull { it.width * it.height }
@@ -126,9 +132,13 @@ class CaptureActivity : Activity() {
                     val req = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                         addTarget(prev)
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                        if (flash && hasFlash) {
+                            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH)
+                        }
                     }.build()
                     s.setRepeatingRequest(req, null, handler)
-                    handler.postDelayed({ still(d, s, jpeg) }, 1_500)
+                    // Com flash, espera mais para o AE/pré-flash estabilizar.
+                    handler.postDelayed({ still(d, s, jpeg) }, if (flash && hasFlash) 2_500 else 1_500)
                 } catch (e: Exception) {
                     done(null, e.message ?: e.toString())
                 }
@@ -147,6 +157,10 @@ class CaptureActivity : Activity() {
                 addTarget(target)
                 set(CaptureRequest.JPEG_ORIENTATION, sensorOrientation)
                 set(CaptureRequest.JPEG_QUALITY, 85.toByte())
+                if (flash && hasFlash) {
+                    set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH)
+                    set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_SINGLE)
+                }
             }.build()
             s.capture(req, null, handler)
         } catch (e: Exception) {

@@ -24,6 +24,11 @@ de adb sem root.
 | Sobrevive a reinício | Roda em Direct Boot: funciona mesmo antes de alguém desbloquear o aparelho |
 | Fila offline | Mensagens do Telegram que não saíram são reenviadas quando a internet volta; SMS que falharam são reenviados automaticamente |
 | Controle da tela | Print da tela com botões (voltar, home, rolar…), toques, gestos, digitação, abrir apps (Shizuku ou root) |
+| Galeria | Lista e envia fotos e vídeos do aparelho pelo bot |
+| Câmera | Foto frontal ou traseira, com ou sem flash |
+| Microfone | Grava áudio por N segundos e envia ao Telegram |
+| Canal de notificações | Espelha as notificações do aparelho no Telegram (ver códigos de SMS/apps) |
+| Termux | Roda comandos no ambiente do Termux (RUN_COMMAND) e devolve a saída |
 | Espelho SMS → Telegram | Todo comando recebido por SMS e sua resposta aparecem também no Telegram |
 
 ### Comandos
@@ -57,7 +62,20 @@ tecla home|voltar|recentes|power|acordar|enter|apagar|volume+|volume-
 abrir <pacote>      abre um app (veja os nomes com "apps")
 apps                lista os apps instalados
 sh <comando>        executa no shell (root > Shizuku > sem privilégio)
+
+# Mídia e extras
+foto [frente|tras] [flash]   foto da câmera (flash só na traseira)
+audio [seg]         grava o microfone (padrão 15 s) e envia ao Telegram
+galeria             lista as mídias recentes
+galeria <nº>        envia a mídia nº (fotos <nº> / videos <nº> para filtrar)
+notificacoes on|off espelha as notificações do aparelho no Telegram
+termux <comando>    executa no ambiente do Termux
 ```
+
+Fotos e vídeos vão como imagem/vídeo com prévia; áudio como faixa tocável. Arquivos acima de 50 MB
+(limite do bot do Telegram) são avisados e não enviados. O espelho de notificações, quando ligado,
+encaminha **todas** as notificações, sem filtro – útil para ver o código de verificação por SMS/WhatsApp
+de quem estiver com o aparelho.
 
 No Telegram há um teclado fixo com os comandos principais, o menu `/` e botões nos alertas. Cada print
 da tela vem com botões (⬅️ Voltar, 🏠 Home, ⬆️⬇️ Rolar, 🔄 Atualizar…) e, depois de cada toque, o bot
@@ -160,6 +178,26 @@ Em **Settings → Secrets and variables → Actions** do repositório crie:
 | `KEY_PASSWORD` | senha da chave |
 
 Guarde o `release.jks` em lugar seguro e **não** o coloque no repositório.
+
+### Termux (opcional)
+
+Para o comando `termux`:
+
+1. Instale o **Termux** (do [F-Droid](https://f-droid.org/packages/com.termux/) ou GitHub – a versão da
+   Play Store é antiga e não funciona).
+2. No Termux, rode:
+   ```sh
+   mkdir -p ~/.termux && echo "allow-external-apps = true" >> ~/.termux/termux.properties
+   termux-reload-settings
+   ```
+3. Pronto: `termux <comando>` roda no ambiente do Termux (com os pacotes instalados lá) e a saída volta
+   pelo Telegram.
+
+### Acesso a notificações
+
+Para o espelho de notificações, conceda ao app o **acesso a notificações** (botão na seção Permissões, ou
+automaticamente pelo botão "Conceder todas as permissões via Shizuku"). Depois ligue o recurso no app
+(seção 4b) ou pelo bot com `notificacoes on`.
 
 Build local: `./gradlew assembleRelease` (precisa do Android SDK).
 

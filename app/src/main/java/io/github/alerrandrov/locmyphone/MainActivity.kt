@@ -48,6 +48,7 @@ class MainActivity : Activity() {
     private lateinit var blockQs: CheckBox
     private lateinit var blockReset: CheckBox
     private lateinit var blockAirplane: CheckBox
+    private lateinit var fwdNotif: CheckBox
     private lateinit var toggle: Button
     private lateinit var stolenBtn: Button
     private lateinit var doBtn: Button
@@ -192,15 +193,22 @@ class MainActivity : Activity() {
         blockReset = check("Bloquear sempre reset de fábrica e modo seguro", prefs.blockReset)
         blockAirplane = check("Bloquear sempre o modo avião", prefs.blockAirplaneAlways)
 
+        section("4b. Notificações")
+        fwdNotif = check("Espelhar as notificações do aparelho no Telegram (exige \"acesso a notificações\")", prefs.forwardNotifications)
+
         button("💾 Salvar") { if (save()) toast("Salvo") }
 
         section("5. Permissões")
-        button("Permissões básicas (localização, SMS, câmera, telefone, notificações)") { requestBasic() }
+        button("Permissões básicas (localização, SMS, câmera, microfone, galeria, telefone, notificações)") { requestBasic() }
         button("Localização em segundo plano (\"Permitir o tempo todo\")") { requestBackgroundLocation() }
         button("Ativar administrador do dispositivo") { requestAdmin() }
         button("Ignorar otimização de bateria") { requestBattery() }
         button("Permitir sobreposição (foto/mensagem com o app fechado)") {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        }
+        button("Acesso a notificações (espelho no Telegram)") {
+            runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                .onFailure { toast("Abra em Configurações → Apps → Acesso a notificações") }
         }
         note("Android 13+: se as permissões de SMS aparecerem bloqueadas (\"configuração restrita\"), abra Informações do app → ⋮ → \"Permitir configurações restritas\".")
 
@@ -243,7 +251,10 @@ class MainActivity : Activity() {
             "Local. 2º plano" to (Build.VERSION.SDK_INT < 29 || Device.has(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION)),
             "SMS" to (Device.has(this, Manifest.permission.RECEIVE_SMS) && Device.has(this, Manifest.permission.SEND_SMS)),
             "Câmera" to Device.has(this, Manifest.permission.CAMERA),
+            "Microfone" to Recorder.hasPermission(this),
+            "Galeria" to Gallery.hasPermission(this),
             "Telefone/SIM" to Device.has(this, Manifest.permission.READ_PHONE_STATE),
+            "Acesso notificações" to notifAccessOn(),
             "Administrador" to Enforcer.isAdmin(this),
             "Bateria livre" to getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName),
             "Sobreposição" to Device.overlayAllowed(this),
@@ -283,6 +294,7 @@ class MainActivity : Activity() {
         prefs.blockQsLocked = blockQs.isChecked
         prefs.blockReset = blockReset.isChecked
         prefs.blockAirplaneAlways = blockAirplane.isChecked
+        prefs.forwardNotifications = fwdNotif.isChecked
         Thread { Enforcer.applyBaseline(this) }.start()
         return true
     }
@@ -348,6 +360,11 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ permissões
 
+    private fun notifAccessOn(): Boolean = runCatching {
+        Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
+            ?.split(':')?.any { it.contains(packageName) } == true
+    }.getOrDefault(false)
+
     private fun requestBasic() {
         val list = mutableListOf(
             Manifest.permission.ACCESS_FINE_LOCATION,
@@ -356,8 +373,15 @@ class MainActivity : Activity() {
             Manifest.permission.SEND_SMS,
             Manifest.permission.READ_PHONE_STATE,
             Manifest.permission.CAMERA,
+            Manifest.permission.RECORD_AUDIO,
         )
-        if (Build.VERSION.SDK_INT >= 33) list += Manifest.permission.POST_NOTIFICATIONS
+        if (Build.VERSION.SDK_INT >= 33) {
+            list += Manifest.permission.POST_NOTIFICATIONS
+            list += Manifest.permission.READ_MEDIA_IMAGES
+            list += Manifest.permission.READ_MEDIA_VIDEO
+        } else {
+            list += Manifest.permission.READ_EXTERNAL_STORAGE
+        }
         requestPermissions(list.toTypedArray(), REQ_PERMS)
     }
 

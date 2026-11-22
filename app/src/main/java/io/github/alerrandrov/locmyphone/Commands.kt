@@ -26,8 +26,15 @@ class Commands(private val svc: GuardService) {
             alarme [seg] / silenciar
             bloquear – bloqueia a tela
             msg <texto> – mensagem na tela de bloqueio
-            foto [frente|tras] – foto da câmera
+            foto [frente|tras] [flash] – foto da câmera
+            audio [seg] – grava o microfone (padrão 15s)
+            notificacoes on|off – espelha as notificações no Telegram
             apagar <PIN> – APAGA O APARELHO (irreversível)
+
+            🖼 Galeria e mídia
+            galeria – lista as mídias recentes
+            galeria <nº> – envia a mídia nº da lista
+            fotos <nº> · videos <nº> – só fotos / só vídeos
 
             🌐 Conectividade
             status – bateria, rede, SIM, modo avião…
@@ -40,10 +47,12 @@ class Commands(private val svc: GuardService) {
             digitar <texto> · tecla home|voltar|recentes|power|acordar|enter
             abrir <pacote> · apps – lista apps instalados
             sh <comando> – executa no shell
+            termux <comando> – executa no ambiente do Termux
         """.trimIndent()
 
         const val SMS_HELP = "PIN + comando: local, rastrear 10, parar, status, furto, normal, " +
-            "alarme 60, silenciar, bloquear, conectar, wifi on, dados on, foto, msg texto, apagar PIN"
+            "alarme 60, silenciar, bloquear, conectar, wifi on, dados on, foto, foto flash, audio 15, " +
+            "galeria, notificacoes on, msg texto, apagar PIN"
 
         /** Menu "/" do Telegram. */
         val MENU = listOf(
@@ -51,6 +60,10 @@ class Commands(private val svc: GuardService) {
             "status" to "Estado do aparelho",
             "tela" to "Print da tela",
             "foto" to "Foto da câmera frontal",
+            "audio" to "Gravar o microfone",
+            "galeria" to "Listar/enviar mídias da galeria",
+            "notificacoes" to "Espelhar notificações no Telegram",
+            "termux" to "Rodar comando no Termux",
             "alarme" to "Tocar alarme",
             "silenciar" to "Parar alarme",
             "bloquear" to "Bloquear a tela",
@@ -66,8 +79,9 @@ class Commands(private val svc: GuardService) {
         val MAIN_KB = Telegram.replyKeyboard(
             listOf(
                 listOf("📍 local", "📊 status", "🖥 tela"),
-                listOf("🔊 alarme", "🔇 silenciar", "📷 foto"),
-                listOf("🔒 bloquear", "🌐 conectar", "❓ ajuda"),
+                listOf("📷 foto", "🎙 audio", "🖼 galeria"),
+                listOf("🔊 alarme", "🔇 silenciar", "🔒 bloquear"),
+                listOf("🌐 conectar", "❓ ajuda"),
                 listOf("🚨 furto", "✅ normal"),
             ),
         )
@@ -169,9 +183,51 @@ class Commands(private val svc: GuardService) {
             }
 
             "foto", "photo", "camera" -> {
-                val front = argN !in setOf("tras", "traseira", "back")
-                val res = svc.requestPhoto(front, "📷 Foto ${if (front) "frontal" else "traseira"}")
+                val words = argN.split(Regex("\\s+"))
+                val back = words.any { it in setOf("tras", "traseira", "back") }
+                val flash = words.any { it in setOf("flash", "luz") }
+                val front = !back
+                val label = "📷 Foto ${if (front) "frontal" else "traseira"}${if (flash) " c/ flash" else ""}"
+                val res = svc.requestPhoto(front, label, flash && back) // flash só faz sentido na traseira
                 r.text(if (r.isSms) "$res A foto vai para o Telegram quando houver internet." else res)
+            }
+
+            "fotoflash", "flashfoto" -> {
+                val res = svc.requestPhoto(front = false, caption = "📷 Foto traseira c/ flash", flash = true)
+                r.text(if (r.isSms) "$res A foto vai para o Telegram." else res)
+            }
+
+            // ------------------------------------------------ galeria, áudio, notificações, termux
+            "galeria", "gallery", "fotos", "videos", "midias" -> doGallery(r, cmd, arg, nums)
+
+            "audio", "gravar", "mic", "microfone", "record" -> {
+                if (!Recorder.hasPermission(svc)) return r.text("Sem permissão de microfone. Conceda nas permissões (ou via Shizuku).")
+                val sec = nums.firstOrNull()?.coerceIn(1, 300) ?: 15
+                r.text("🎙 Gravando $sec s de áudio…")
+                val (file, err) = Recorder.record(svc, sec)
+                if (file == null) return r.text("Falhou: $err")
+                // m4a/AAC → sendAudio (sendVoice exigiria OGG/Opus). Toca no próprio chat.
+                val ok = svc.tgFile(file, "sendAudio", "audio", "audio_${sec}s.m4a", "audio/mp4", "🎙 Áudio de $sec s")
+                r.text(if (ok) "🎙 Áudio enviado ao Telegram." else "🎙 Áudio gravado; vai ao Telegram quando houver internet.")
+            }
+
+            "notificacoes", "notificacao", "notif", "notifications" -> {
+                val on = onOff()
+                if (on == null) {
+                    val state = if (prefs.forwardNotifications) "LIGADO" else "desligado"
+                    val access = if (svc.notifAccessOn()) "✅ acesso concedido" else "❌ falta conceder \"acesso a notificações\" (botão no app ou \"sh\" via Shizuku)"
+                    return r.text("🔔 Espelho de notificações: $state\n$access\nUse: notificacoes on|off")
+                }
+                prefs.forwardNotifications = on
+                val extra = if (on && !svc.notifAccessOn())
+                    "\n⚠️ Falta conceder o \"acesso a notificações\" ao app para que funcione."
+                else ""
+                r.text("🔔 Espelho de notificações " + (if (on) "LIGADO." else "desligado.") + extra)
+            }
+
+            "termux", "tmux" -> {
+                if (arg.isBlank()) return r.text("Uso: termux <comando>. Ex.: termux pkg list-installed")
+                r.text(Termux.run(svc, arg))
             }
 
             "conectar", "aviao", "internet", "rede" -> r.text("🌐 " + Enforcer.forceConnectivity(svc).trim())
@@ -241,6 +297,31 @@ class Commands(private val svc: GuardService) {
 
             else -> r.text("Comando desconhecido: \"$cmd\". Envie \"ajuda\".")
         }
+    }
+
+    /** Limite de upload de bot do Telegram. */
+    private val TG_MAX = 50L * 1024 * 1024
+
+    private fun doGallery(r: GuardService.Reply, cmd: String, arg: String, nums: List<Int>) {
+        if (!Gallery.hasPermission(svc)) return r.text("Sem permissão para ler a galeria. Conceda nas permissões (ou via Shizuku).")
+        val type: Boolean? = when (cmd) { "videos" -> true; "fotos" -> false; else -> null }
+        // Sem número: lista as mídias recentes.
+        if (nums.isEmpty()) {
+            return r.text(Gallery.listText(Gallery.recent(svc, type, 20)))
+        }
+        val item = Gallery.get(svc, type, nums.first() - 1)
+            ?: return r.text("Não achei a mídia nº ${nums.first()}. Use \"galeria\" para ver a lista.")
+        if (item.size > TG_MAX) {
+            return r.text("⚠️ ${item.name} tem ${Gallery.humanSize(item.size)} (acima do limite de 50 MB do Telegram). Não dá para enviar pelo bot.")
+        }
+        val file = Gallery.copyToTemp(svc, item) ?: return r.text("Falhou ao ler o arquivo.")
+        val caption = "${if (item.video) "🎬" else "📷"} ${item.name} · ${Gallery.humanSize(item.size)}"
+        val ok = if (item.video) {
+            svc.tgFile(file, "sendVideo", "video", item.name, "video/mp4", caption)
+        } else {
+            svc.tgFile(file, "sendPhoto", "photo", item.name, "image/jpeg", caption)
+        }
+        r.text(if (ok) "Enviado ao Telegram: ${item.name}" else "Vai ao Telegram quando houver internet: ${item.name}")
     }
 
     private fun sendScreen(r: GuardService.Reply, grid: Boolean) {

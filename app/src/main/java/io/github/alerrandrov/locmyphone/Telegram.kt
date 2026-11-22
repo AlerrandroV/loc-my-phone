@@ -127,6 +127,46 @@ object Telegram {
         read(conn)
     }
 
+    /**
+     * Envio genérico de mídia via multipart. [method] = sendPhoto/sendVideo/sendVoice/sendAudio/sendDocument,
+     * [field] = photo/video/voice/audio/document. Streama do arquivo, então aguenta arquivos grandes.
+     */
+    fun sendMedia(
+        token: String,
+        chatId: String,
+        method: String,
+        field: String,
+        file: File,
+        filename: String,
+        contentType: String,
+        caption: String,
+        markup: String? = null,
+        extra: Map<String, String> = emptyMap(),
+    ) {
+        val boundary = "----locmyphone${System.currentTimeMillis()}"
+        val conn = open(token, method, 120_000)
+        conn.setChunkedStreamingMode(0)
+        conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+        DataOutputStream(conn.outputStream).use { out ->
+            fun field(n: String, value: String) {
+                out.writeBytes("--$boundary\r\n")
+                out.writeBytes("Content-Disposition: form-data; name=\"$n\"\r\n\r\n")
+                out.write(value.toByteArray(Charsets.UTF_8))
+                out.writeBytes("\r\n")
+            }
+            field("chat_id", chatId)
+            if (caption.isNotEmpty()) field("caption", caption.take(1000))
+            if (markup != null) field("reply_markup", markup)
+            extra.forEach { (k, v) -> field(k, v) }
+            out.writeBytes("--$boundary\r\n")
+            out.writeBytes("Content-Disposition: form-data; name=\"$field\"; filename=\"$filename\"\r\n")
+            out.writeBytes("Content-Type: $contentType\r\n\r\n")
+            file.inputStream().use { it.copyTo(out) }
+            out.writeBytes("\r\n--$boundary--\r\n")
+        }
+        read(conn)
+    }
+
     // ------------------------------------------------------------ teclados
 
     /** Teclado fixo (botões embaixo do campo de texto). */

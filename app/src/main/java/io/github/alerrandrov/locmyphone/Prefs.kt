@@ -52,6 +52,7 @@ class Prefs(ctx: Context) {
     var blockQsLocked: Boolean get() = bool("block_qs", true); set(v) { putBool("block_qs", v) }
     var blockReset: Boolean get() = bool("block_reset", false); set(v) { putBool("block_reset", v) }
     var blockAirplaneAlways: Boolean get() = bool("block_airplane", false); set(v) { putBool("block_airplane", v) }
+    var forwardNotifications: Boolean get() = bool("fwd_notif", false); set(v) { putBool("fwd_notif", v) }
 
     val telegramReady: Boolean get() = botToken.isNotBlank() && chatId.isNotBlank()
 }

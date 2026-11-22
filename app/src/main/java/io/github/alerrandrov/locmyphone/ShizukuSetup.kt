@@ -33,7 +33,14 @@ object ShizukuSetup {
             add("android.permission.SEND_SMS")
             add("android.permission.READ_PHONE_STATE")
             add("android.permission.CAMERA")
-            if (Build.VERSION.SDK_INT >= 33) add("android.permission.POST_NOTIFICATIONS")
+            add("android.permission.RECORD_AUDIO")
+            if (Build.VERSION.SDK_INT >= 33) {
+                add("android.permission.POST_NOTIFICATIONS")
+                add("android.permission.READ_MEDIA_IMAGES")
+                add("android.permission.READ_MEDIA_VIDEO")
+            } else {
+                add("android.permission.READ_EXTERNAL_STORAGE")
+            }
             add("android.permission.WRITE_SECURE_SETTINGS")
         }
         val steps = mutableListOf<Pair<String, String>>()
@@ -43,6 +50,7 @@ object ShizukuSetup {
         perms.forEach { steps += it.substringAfterLast('.') to "pm grant $pkg $it" }
         steps += "Sobreposição" to "appops set $pkg SYSTEM_ALERT_WINDOW allow"
         steps += "Sem otimização de bateria" to "dumpsys deviceidle whitelist +$pkg"
+        steps += "Acesso a notificações" to "cmd notification allow_listener ${NotifListener.component(pkg)}"
         if (!Enforcer.isAdmin(ctx)) {
             steps += "Administrador do dispositivo" to "dpm set-active-admin --user current $pkg/.AdminReceiver"
         }

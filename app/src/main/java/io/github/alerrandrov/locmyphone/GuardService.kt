@@ -46,6 +46,8 @@ class GuardService : Service() {
         const val ACTION_INTRUDER = "intruder"
         const val ACTION_ALERT = "alert"
         const val ACTION_SMS_RETRY = "sms_retry"
+        const val ACTION_NOTIFY = "notify"
+        const val ACTION_TERMUX_RESULT = "termux_result"
         const val EXTRA_CMD = "cmd"
         const val EXTRA_SMS_FROM = "sms_from"
         const val EXTRA_PATH = "path"
@@ -131,6 +133,11 @@ class GuardService : Service() {
             }
             ACTION_INTRUDER -> pool.execute { withWakeLock { onIntruder() } }
             ACTION_ALERT -> intent.getStringExtra(EXTRA_TEXT)?.let { t -> pool.execute { alert(t, t) } }
+            ACTION_NOTIFY -> intent.getStringExtra(EXTRA_TEXT)?.let { t -> pool.execute { forwardNotification(t) } }
+            ACTION_TERMUX_RESULT -> {
+                val t = intent.getStringExtra(EXTRA_TEXT) ?: "(sem saída)"
+                pool.execute { tg(t) }
+            }
             ACTION_SMS_RETRY -> pool.execute {
                 if (Sms.retryPending(this) > 0) Sms.scheduleRetry(this)
             }
@@ -171,15 +178,17 @@ class GuardService : Service() {
             .build()
         try {
             if (Build.VERSION.SDK_INT >= 29) {
-                val withLocation = if (Build.VERSION.SDK_INT >= 34) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-                } else ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                // Cada tipo exige a sua permissão concedida no momento do início; monta só os disponíveis.
+                var type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+                if (Locator.hasPermission(this)) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                if (Build.VERSION.SDK_INT >= 30 && Device.has(this, "android.permission.RECORD_AUDIO")) {
+                    type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                }
                 try {
-                    startForeground(NOTIF_ID, n, withLocation)
-                } catch (e: Exception) {
-                    // Tipo "location" exige permissão de localização no momento do início.
-                    val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
                     startForeground(NOTIF_ID, n, type)
+                } catch (e: Exception) {
+                    val fallback = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+                    startForeground(NOTIF_ID, n, fallback)
                 }
             } else {
                 startForeground(NOTIF_ID, n)
@@ -304,6 +313,27 @@ class GuardService : Service() {
     fun sendPhoto(f: File, caption: String): Boolean = deliver {
         Telegram.sendPhoto(prefs.botToken, prefs.chatId, f, caption, Commands.ALERT_KB)
         f.delete()
+    }
+
+    /** Envia um arquivo ao Telegram (fica na fila se offline). Apaga o arquivo após o envio. */
+    fun tgFile(
+        file: File,
+        method: String,
+        field: String,
+        filename: String,
+        contentType: String,
+        caption: String,
+        markup: String? = null,
+        extra: Map<String, String> = emptyMap(),
+        deleteAfter: Boolean = true,
+    ): Boolean = deliver {
+        Telegram.sendMedia(prefs.botToken, prefs.chatId, method, field, file, filename, contentType, caption, markup, extra)
+        if (deleteAfter) file.delete()
+    }
+
+    /** Encaminha uma notificação do aparelho para o canal do Telegram. */
+    fun forwardNotification(text: String) {
+        if (prefs.forwardNotifications) tg(text)
     }
 
     /** Alerta automático: Telegram se der; senão SMS ao número de confiança. */
@@ -449,10 +479,11 @@ class GuardService : Service() {
     }
 
     /** Abre a CaptureActivity sobre a tela de bloqueio para tirar a foto. */
-    fun requestPhoto(front: Boolean, caption: String): String {
+    fun requestPhoto(front: Boolean, caption: String, flash: Boolean = false): String {
         val i = Intent(this, CaptureActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
             .putExtra(CaptureActivity.EXTRA_FRONT, front)
+            .putExtra(CaptureActivity.EXTRA_FLASH, flash)
             .putExtra(EXTRA_CAPTION, caption)
         return try {
             startActivity(i)
@@ -474,6 +505,12 @@ class GuardService : Service() {
             "Falhou: ${e.message}"
         }
     }
+
+    /** Se o app tem o "acesso a notificações" concedido. */
+    fun notifAccessOn(): Boolean = runCatching {
+        android.provider.Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
+            ?.split(':')?.any { it.contains(packageName) } == true
+    }.getOrDefault(false)
 
     // ---------------------------------------------------------------- monitores
 

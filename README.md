@@ -243,6 +243,10 @@ Para o espelho de notificações, conceda ao app o **acesso a notificações** (
 automaticamente pelo botão "Conceder todas as permissões via Shizuku"). Depois ligue o recurso no app
 (seção 4b) ou pelo bot com `notificacoes on`.
 
+A tela de configuração é feita em **Jetpack Compose + Material 3**, com **cor dinâmica (Material You)** —
+ela segue a cor do papel de parede/tema do sistema no Android 12+ e tem modo claro/escuro automático. O
+build de release usa **R8** (minify + shrink), então o APK fica em ~2,3 MB mesmo com o Compose.
+
 Build local: `./gradlew assembleRelease` (precisa do Android SDK).
 
 ## Segurança

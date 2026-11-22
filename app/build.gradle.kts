@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 val keystoreFile: String? = System.getenv("KEYSTORE_FILE")
@@ -30,7 +31,10 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8: remove código/ícones não usados (sem isso o Compose fica com ~40 MB).
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Sem keystore configurado (secrets do Actions), assina com a chave de debug.
             signingConfig = if (keystoreFile != null) signingConfigs.getByName("release")
             else signingConfigs.getByName("debug")
@@ -44,6 +48,9 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    buildFeatures {
+        compose = true
+    }
     lint {
         checkReleaseBuilds = false
         abortOnError = false
@@ -54,4 +61,14 @@ dependencies {
     // Shizuku: comandos com privilégio de adb sem root (https://shizuku.rikka.app)
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+
+    // Jetpack Compose + Material 3 (Material You / cor dinâmica)
+    val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
+    implementation(composeBom)
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
 }

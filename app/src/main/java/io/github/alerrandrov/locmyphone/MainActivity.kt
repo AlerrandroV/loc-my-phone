@@ -1,74 +1,100 @@
 package io.github.alerrandrov.locmyphone
 
 import android.Manifest
-import android.app.Activity
-import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.app.admin.DevicePolicyManager
 import android.content.Intent
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
-import android.text.InputType
-import android.view.View
-import android.widget.Button
-import android.widget.CheckBox
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 
-/** Tela de configuração. Protegida pela senha/biometria do aparelho. */
-class MainActivity : Activity() {
-
-    companion object {
-        private const val REQ_AUTH = 1
-        private const val REQ_PERMS = 2
-        private const val REQ_BG_LOC = 3
-        private const val REQ_ADMIN = 4
-    }
+/**
+ * Tela de configuração em Jetpack Compose + Material 3 (cor dinâmica / Material You).
+ * Protegida pela senha/biometria do aparelho.
+ */
+class MainActivity : ComponentActivity() {
 
     private lateinit var prefs: Prefs
-    private var unlocked = false
 
-    private lateinit var status: TextView
-    private lateinit var token: EditText
-    private lateinit var chat: EditText
-    private lateinit var pin: EditText
-    private lateinit var trusted: EditText
-    private lateinit var threshold: EditText
-    private lateinit var interval: EditText
-    private lateinit var smsInterval: EditText
-    private lateinit var autoSim: CheckBox
-    private lateinit var autoFailed: CheckBox
-    private lateinit var blockQs: CheckBox
-    private lateinit var blockReset: CheckBox
-    private lateinit var blockAirplane: CheckBox
-    private lateinit var fwdNotif: CheckBox
-    private lateinit var wipeUninstall: CheckBox
-    private lateinit var wipeAppsLabel: TextView
-    private var wipeSelection: MutableList<String> = mutableListOf()
-    private lateinit var toggle: Button
-    private lateinit var stolenBtn: Button
-    private lateinit var doBtn: Button
-    private lateinit var shizukuStatus: TextView
+    // Estado da UI (sobrevive a recomposições; lido também por save()).
+    private var unlocked by mutableStateOf(false)
+    private var tick by mutableIntStateOf(0) // incrementa para recarregar status/permissões
 
-    private val shizukuListener = rikka.shizuku.Shizuku.OnRequestPermissionResultListener { _, _ ->
-        runOnUiThread { if (::status.isInitialized) refresh() }
+    private var token by mutableStateOf("")
+    private var chat by mutableStateOf("")
+    private var pin by mutableStateOf("")
+    private var trusted by mutableStateOf("")
+    private var threshold by mutableStateOf("3")
+    private var interval by mutableStateOf("5")
+    private var smsInterval by mutableStateOf("15")
+    private var autoSim by mutableStateOf(true)
+    private var autoFailed by mutableStateOf(true)
+    private var blockQs by mutableStateOf(true)
+    private var blockReset by mutableStateOf(false)
+    private var blockAirplane by mutableStateOf(false)
+    private var fwdNotif by mutableStateOf(false)
+    private var wipeUninstall by mutableStateOf(true)
+    private val wipeSelection = mutableStateListOf<String>()
+
+    private var busy by mutableStateOf<String?>(null)
+    private var info by mutableStateOf<Pair<String, String>?>(null)
+    private var confirm by mutableStateOf<ConfirmSpec?>(null)
+    private var pickerApps by mutableStateOf<List<Pair<String, String>>?>(null)
+    private var showPicker by mutableStateOf(false)
+
+    private data class ConfirmSpec(val title: String, val message: String, val action: () -> Unit)
+
+    private val shizukuListener = rikka.shizuku.Shizuku.OnRequestPermissionResultListener { _, _ -> tick++ }
+
+    private val authLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (it.resultCode == RESULT_OK) unlocked = true else finish()
     }
-
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private val resultLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        tick++
+        if (GuardService.running) GuardService.start(this)
+    }
+    private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        tick++
+        if (GuardService.running) GuardService.start(this)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        loadFromPrefs()
         runCatching { rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuListener) }
-        unlocked = savedInstanceState?.getBoolean("unlocked") == true
-        if (unlocked) build() else authenticate()
+        enableEdgeToEdge()
+        setContent { AppTheme { Root() } }
+        authenticateIfNeeded()
     }
 
     override fun onDestroy() {
@@ -76,248 +102,533 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        outState.putBoolean("unlocked", unlocked)
-    }
-
-    @Suppress("DEPRECATION")
-    private fun authenticate() {
+    private fun authenticateIfNeeded() {
         val km = getSystemService(KeyguardManager::class.java)
-        val i = if (km.isDeviceSecure) {
-            km.createConfirmDeviceCredentialIntent("Loc My Phone", "Confirme sua identidade para abrir as configurações")
-        } else null
-        if (i != null) startActivityForResult(i, REQ_AUTH) else {
+        if (km.isDeviceSecure) {
+            @Suppress("DEPRECATION")
+            val i = km.createConfirmDeviceCredentialIntent(
+                "Loc My Phone", "Confirme sua identidade para abrir as configurações",
+            )
+            if (i != null) authLauncher.launch(i) else unlocked = true
+        } else {
             unlocked = true
-            build()
         }
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_AUTH) {
-            if (resultCode == RESULT_OK) {
-                unlocked = true
-                build()
-            } else finish()
-        } else if (unlocked) refresh()
+    private fun loadFromPrefs() {
+        token = prefs.botToken
+        chat = prefs.chatId
+        pin = prefs.smsPin
+        trusted = prefs.trustedNumber
+        threshold = prefs.failedThreshold.toString()
+        interval = prefs.reportIntervalMin.toString()
+        smsInterval = prefs.smsIntervalMin.toString()
+        autoSim = prefs.autoStolenSim
+        autoFailed = prefs.autoStolenFailed
+        blockQs = prefs.blockQsLocked
+        blockReset = prefs.blockReset
+        blockAirplane = prefs.blockAirplaneAlways
+        fwdNotif = prefs.forwardNotifications
+        wipeUninstall = prefs.wipeAppsUninstall
+        wipeSelection.clear()
+        wipeSelection.addAll(prefs.wipeAppList)
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (unlocked && ::status.isInitialized) refresh()
+    // ------------------------------------------------------------------ tema
+
+    @Composable
+    private fun AppTheme(content: @Composable () -> Unit) {
+        val dark = isSystemInDarkTheme()
+        val ctx = LocalContext.current
+        val scheme = when {
+            Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
+            dark -> darkColorScheme(primary = Color(0xFF8AB4F8))
+            else -> lightColorScheme(primary = Color(0xFF1F6FEB))
+        }
+        MaterialTheme(colorScheme = scheme, content = content)
     }
 
-    // ------------------------------------------------------------------ UI
+    // ------------------------------------------------------------------ raiz
 
-    private fun build() {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(32))
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun Root() {
+        // Recarrega status/permissões quando a tela volta ao primeiro plano.
+        val owner = LocalLifecycleOwner.current
+        DisposableEffect(owner) {
+            val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) tick++ }
+            owner.lifecycle.addObserver(obs)
+            onDispose { owner.lifecycle.removeObserver(obs) }
         }
-        fun section(t: String) = root.addView(TextView(this).apply {
-            text = t
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, dp(20), 0, dp(4))
-        })
-        fun note(t: String) = root.addView(TextView(this).apply {
-            text = t
-            textSize = 13f
-            setTextIsSelectable(true)
-            setPadding(0, dp(2), 0, dp(6))
-        })
-        fun field(hint: String, value: String, type: Int = InputType.TYPE_CLASS_TEXT) = EditText(this).apply {
-            this.hint = hint
-            setText(value)
-            inputType = type
-            root.addView(this)
-        }
-        fun check(label: String, value: Boolean) = CheckBox(this).apply {
-            text = label
-            isChecked = value
-            root.addView(this)
-        }
-        fun button(label: String, onClick: () -> Unit) = Button(this).apply {
-            text = label
-            isAllCaps = false
-            setOnClickListener { onClick() }
-            root.addView(this)
-        }
-        fun row(vararg buttons: Pair<String, () -> Unit>) {
-            val l = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            buttons.forEach { (label, cb) ->
-                l.addView(Button(this).apply {
-                    text = label
-                    isAllCaps = false
-                    setOnClickListener { cb() }
-                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        Surface(color = MaterialTheme.colorScheme.background) {
+            if (!unlocked) {
+                LockedScreen()
+                return@Surface
             }
-            root.addView(l)
-        }
-
-        status = TextView(this).apply {
-            textSize = 14f
-            setPadding(0, dp(8), 0, dp(8))
-            setTextIsSelectable(true)
-        }
-        root.addView(status)
-        toggle = button("") { toggleProtection() }
-        stolenBtn = button("") {
-            if (prefs.stolen) {
-                prefs.stolen = false
-                Enforcer.exitStolen(this)
-                if (GuardService.running) GuardService.start(this)
+            Scaffold(
+                topBar = {
+                    CenterAlignedTopAppBar(title = {
+                        Text("Loc My Phone", fontWeight = FontWeight.Bold)
+                    })
+                },
+            ) { pad ->
+                Column(
+                    Modifier
+                        .padding(pad)
+                        .padding(horizontal = 16.dp)
+                        .verticalScroll(rememberScrollState())
+                        .fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Spacer(Modifier.height(2.dp))
+                    StatusCard()
+                    PermissionsCard()
+                    TelegramCard()
+                    SmsCard()
+                    TriggersCard()
+                    ProtectionsCard()
+                    NotificationsCard()
+                    WipeAppsCard()
+                    PermissionsButtonsCard()
+                    ShizukuCard()
+                    DeviceOwnerCard()
+                    Spacer(Modifier.height(24.dp))
+                }
             }
-            refresh()
         }
 
-        section("1. Telegram (controle pela internet)")
-        note("Crie um bot com o @BotFather, cole o token abaixo, mande qualquer mensagem ao bot e toque em \"Detectar chat ID\".")
-        token = field("Token do bot (123456:ABC…)", prefs.botToken, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-        chat = field("Seu chat ID", prefs.chatId, InputType.TYPE_CLASS_TEXT)
-        row("Detectar chat ID" to { detectChat() }, "Testar" to { testTelegram() })
+        busy?.let { LoadingDialog(it) }
+        info?.let { (t, m) -> InfoDialog(t, m) { info = null } }
+        confirm?.let { ConfirmDialog(it) }
+        if (showPicker) AppPickerDialog()
+    }
 
-        section("2. SMS (funciona sem internet)")
-        note("De qualquer celular, envie \"<PIN> local\" para o seu número e receba a posição GPS por SMS. O número de confiança recebe alertas quando o aparelho estiver offline e é avisado se trocarem o chip.")
-        pin = field("PIN secreto do SMS (mín. 4 caracteres)", prefs.smsPin, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-        trusted = field("Número de confiança (ex.: +5511999999999)", prefs.trustedNumber, InputType.TYPE_CLASS_PHONE)
+    @Composable
+    private fun LockedScreen() {
+        Column(
+            Modifier.fillMaxSize().padding(32.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(Icons.Filled.Lock, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(16.dp))
+            Text("Configurações protegidas", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Confirme a senha/biometria do aparelho para continuar.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.height(20.dp))
+            Button(onClick = { authenticateIfNeeded() }) { Text("Desbloquear") }
+        }
+    }
 
-        section("3. Gatilhos de suspeita de furto")
-        autoSim = check("Ativar modo furto se o chip for trocado/removido", prefs.autoStolenSim)
-        autoFailed = check("Ativar modo furto após senhas erradas (tira foto do intruso)", prefs.autoStolenFailed)
-        threshold = field("Nº de senhas erradas", prefs.failedThreshold.toString(), InputType.TYPE_CLASS_NUMBER)
-        interval = field("Modo furto: enviar localização a cada (min)", prefs.reportIntervalMin.toString(), InputType.TYPE_CLASS_NUMBER)
-        smsInterval = field("Offline: SMS de localização a cada (min)", prefs.smsIntervalMin.toString(), InputType.TYPE_CLASS_NUMBER)
+    // ------------------------------------------------------------------ cards
 
-        section("4. Proteções extras (exigem Device Owner)")
-        blockQs = check("Travar barra de status/atalhos rápidos com a tela bloqueada (impede ativar modo avião)", prefs.blockQsLocked)
-        blockReset = check("Bloquear sempre reset de fábrica e modo seguro", prefs.blockReset)
-        blockAirplane = check("Bloquear sempre o modo avião", prefs.blockAirplaneAlways)
+    @Composable
+    private fun SectionCard(title: String, icon: ImageVector, content: @Composable ColumnScope.() -> Unit) {
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                }
+                content()
+            }
+        }
+    }
 
-        section("4b. Notificações")
-        fwdNotif = check("Espelhar as notificações do aparelho no Telegram (exige \"acesso a notificações\")", prefs.forwardNotifications)
+    @Composable
+    private fun StatusCard() {
+        tick // dependência para recompor
+        val active = prefs.enabled && GuardService.running
+        val container = when {
+            prefs.stolen -> MaterialTheme.colorScheme.errorContainer
+            active -> MaterialTheme.colorScheme.primaryContainer
+            else -> MaterialTheme.colorScheme.surfaceVariant
+        }
+        Card(
+            Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = container),
+        ) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val title = when {
+                    prefs.stolen -> "🚨 MODO FURTO ATIVO"
+                    active -> "🟢 Proteção ativa"
+                    prefs.enabled -> "🟡 Iniciando o serviço…"
+                    else -> "⚪ Proteção desligada"
+                }
+                Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = { toggleProtection() }, modifier = Modifier.weight(1f)) {
+                        Icon(if (prefs.enabled) Icons.Filled.Stop else Icons.Filled.PlayArrow, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (prefs.enabled) "Desativar" else "Ativar")
+                    }
+                    if (prefs.stolen) {
+                        FilledTonalButton(
+                            onClick = {
+                                prefs.stolen = false
+                                Enforcer.exitStolen(this@MainActivity)
+                                if (GuardService.running) GuardService.start(this@MainActivity)
+                                tick++
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Sair do furto") }
+                    }
+                }
+            }
+        }
+    }
 
-        section("4c. Apps a remover no furto")
-        note(
-            "No modo furto, estes apps (mensagens, banco…) são removidos automaticamente. Com Shizuku/root " +
-                "são desinstalados; só com Device Owner os dados são apagados e o app é ocultado (volta ao sair do furto).",
+    @Composable
+    private fun PermissionsCard() {
+        tick
+        val perms = permsList()
+        SectionCard("Permissões concedidas", Icons.Filled.VerifiedUser) {
+            FlowRowChips(perms)
+        }
+    }
+
+    @Composable
+    private fun FlowRowChips(perms: List<Pair<String, Boolean>>) {
+        // Layout simples em coluna de linhas de 2 itens para caber em telas estreitas.
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            perms.chunked(2).forEach { pair ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    pair.forEach { (name, ok) ->
+                        AssistChip(
+                            onClick = {},
+                            modifier = Modifier.weight(1f),
+                            leadingIcon = {
+                                Icon(
+                                    if (ok) Icons.Filled.CheckCircle else Icons.Filled.Cancel,
+                                    null,
+                                    tint = if (ok) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error,
+                                )
+                            },
+                            label = { Text(name, maxLines = 1) },
+                        )
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun TelegramCard() = SectionCard("Telegram (controle pela internet)", Icons.Filled.Send) {
+        Text(
+            "Crie um bot no @BotFather, cole o token, mande uma mensagem ao bot e toque em “Detectar chat ID”.",
+            style = MaterialTheme.typography.bodySmall,
         )
-        wipeUninstall = check("Desinstalar (desmarcado: apenas apagar dados / ocultar)", prefs.wipeAppsUninstall)
-        wipeSelection = prefs.wipeAppList.toMutableList()
-        wipeAppsLabel = TextView(this).apply { setPadding(0, dp(4), 0, dp(4)) }
-        root.addView(wipeAppsLabel)
-        updateWipeLabel()
-        button("Escolher apps…") { chooseWipeApps() }
+        Field(token, { token = it }, "Token do bot (123456:ABC…)", password = true)
+        Field(chat, { chat = it }, "Seu chat ID")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = { detectChat() }, modifier = Modifier.weight(1f)) { Text("Detectar chat ID") }
+            OutlinedButton(onClick = { testTelegram() }, modifier = Modifier.weight(1f)) { Text("Testar") }
+        }
+        SaveButton()
+    }
 
-        button("💾 Salvar") { if (save()) toast("Salvo") }
+    @Composable
+    private fun SmsCard() = SectionCard("SMS (funciona sem internet)", Icons.Filled.Sms) {
+        Text(
+            "De qualquer celular, envie “<PIN> local” para o seu número e receba a posição por SMS. O número " +
+                "de confiança recebe alertas quando o aparelho está offline e se trocarem o chip.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Field(pin, { pin = it }, "PIN secreto do SMS (mín. 4 caracteres)", password = true)
+        Field(trusted, { trusted = it }, "Número de confiança (+5511999999999)", keyboard = KeyboardType.Phone)
+        SaveButton()
+    }
 
-        section("5. Permissões")
-        button("Permissões básicas (localização, SMS, câmera, microfone, galeria, telefone, notificações)") { requestBasic() }
-        button("Localização em segundo plano (\"Permitir o tempo todo\")") { requestBackgroundLocation() }
-        button("Ativar administrador do dispositivo") { requestAdmin() }
-        button("Ignorar otimização de bateria") { requestBattery() }
-        button("Permitir sobreposição (foto/mensagem com o app fechado)") {
+    @Composable
+    private fun TriggersCard() = SectionCard("Gatilhos de furto", Icons.Filled.Warning) {
+        SwitchRow("Ativar furto se trocarem/removerem o chip", autoSim) { autoSim = it }
+        SwitchRow("Ativar furto após senhas erradas (foto do intruso)", autoFailed) { autoFailed = it }
+        Field(threshold, { threshold = it }, "Nº de senhas erradas", keyboard = KeyboardType.Number)
+        Field(interval, { interval = it }, "Furto: enviar localização a cada (min)", keyboard = KeyboardType.Number)
+        Field(smsInterval, { smsInterval = it }, "Offline: SMS de localização a cada (min)", keyboard = KeyboardType.Number)
+        SaveButton()
+    }
+
+    @Composable
+    private fun ProtectionsCard() = SectionCard("Proteções extras (Device Owner)", Icons.Filled.Shield) {
+        SwitchRow("Travar atalhos rápidos com a tela bloqueada", blockQs) { blockQs = it }
+        SwitchRow("Bloquear sempre reset de fábrica e modo seguro", blockReset) { blockReset = it }
+        SwitchRow("Bloquear sempre o modo avião", blockAirplane) { blockAirplane = it }
+        SaveButton()
+    }
+
+    @Composable
+    private fun NotificationsCard() = SectionCard("Notificações", Icons.Filled.Notifications) {
+        SwitchRow("Espelhar as notificações do aparelho no Telegram", fwdNotif) { fwdNotif = it }
+        Text(
+            "Exige conceder “acesso a notificações” (botão abaixo ou via Shizuku).",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        SaveButton()
+    }
+
+    @Composable
+    private fun WipeAppsCard() = SectionCard("Apps a remover no furto", Icons.Filled.DeleteForever) {
+        Text(
+            "No modo furto estes apps (mensagens, banco…) são removidos. Com Shizuku/root são desinstalados; " +
+                "só com Device Owner os dados são apagados e o app é ocultado (volta ao sair do furto).",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        SwitchRow("Desinstalar (desligado: só apagar dados / ocultar)", wipeUninstall) { wipeUninstall = it }
+        val label = if (wipeSelection.isEmpty()) "Nenhum app selecionado"
+        else "${wipeSelection.size} app(s): " + wipeSelection.joinToString(", ") { AppRemover.label(this@MainActivity, it) }
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+        OutlinedButton(onClick = { openPicker() }) {
+            Icon(Icons.Filled.Apps, null); Spacer(Modifier.width(6.dp)); Text("Escolher apps…")
+        }
+        SaveButton()
+    }
+
+    @Composable
+    private fun PermissionsButtonsCard() = SectionCard("Permissões", Icons.Filled.Key) {
+        ActionButton("Permissões básicas (localização, SMS, câmera, microfone, galeria, telefone)") { requestBasic() }
+        ActionButton("Localização em segundo plano (“o tempo todo”)") { requestBackgroundLocation() }
+        ActionButton("Ativar administrador do dispositivo") { requestAdmin() }
+        ActionButton("Ignorar otimização de bateria") { requestBattery() }
+        ActionButton("Permitir sobreposição (foto/mensagem com o app fechado)") {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         }
-        button("Acesso a notificações (espelho no Telegram)") {
-            runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
-                .onFailure { toast("Abra em Configurações → Apps → Acesso a notificações") }
+        ActionButton("Acesso a notificações") {
+            openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS, "Configurações → Apps → Acesso a notificações")
         }
-        button("Acessibilidade (controle da tela sem Shizuku/root + autodefesa)") {
-            runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                .onFailure { toast("Abra em Configurações → Acessibilidade → Loc My Phone") }
+        ActionButton("Acessibilidade (controle sem Shizuku/root + autodefesa)") {
+            openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS, "Configurações → Acessibilidade → Loc My Phone")
         }
-        note("Android 13+: se as permissões de SMS aparecerem bloqueadas (\"configuração restrita\"), abra Informações do app → ⋮ → \"Permitir configurações restritas\".")
-
-        section("6. Shizuku (poderes de adb sem root e sem computador)")
-        note(
-            "Instale o app Shizuku, ligue a Depuração sem fio nas Opções do desenvolvedor e inicie o " +
-                "Shizuku pelo próprio app dele. Com ele você pode, sem computador:\n" +
-                "• conceder todas as permissões de uma vez (inclusive as \"restritas\" de SMS);\n" +
-                "• ativar o Device Owner;\n" +
-                "• enquanto o Shizuku estiver rodando: ligar dados móveis, tirar do modo avião e controlar a " +
-                "tela pelo Telegram (print, toques, digitação).\n" +
-                "Sem root, o Shizuku para quando o celular reinicia; as permissões e o Device Owner continuam.",
+        Text(
+            "Android 13+: se o SMS aparecer bloqueado (“configuração restrita”), abra Informações do app → ⋮ → " +
+                "“Permitir configurações restritas”.",
+            style = MaterialTheme.typography.bodySmall,
         )
-        shizukuStatus = TextView(this).apply { setPadding(0, dp(4), 0, dp(4)) }
-        root.addView(shizukuStatus)
-        button("1. Autorizar este app no Shizuku") { toast(ShizukuSetup.requestPermission()); refresh() }
-        button("2. Conceder todas as permissões via Shizuku") {
-            runShizuku("Permissões") { ShizukuSetup.grantAll(this) }
-        }
-        button("3. Ativar Device Owner via Shizuku") { confirmSetDo() }
-
-        section("7. Device Owner (recomendado)")
-        note(
-            "Dá ao app poder para impedir o modo avião, ligar Wi-Fi e GPS, travar os atalhos rápidos " +
-                "na tela de bloqueio e bloquear reset/desinstalação. Configure pelo computador com o adb " +
-                "(é preciso remover temporariamente as contas em Configurações → Contas). Use o botão do " +
-                "Shizuku acima ou, de um computador:\n\n" +
-                "adb shell dpm set-device-owner $packageName/.AdminReceiver\n\n" +
-                "Dados móveis não podem ser ligados nem pelo Device Owner: só com Shizuku ativo ou root.",
-        )
-        doBtn = button("Remover Device Owner (antes de desinstalar)") { confirmReleaseDo() }
-
-        setContentView(ScrollView(this).apply { addView(root) })
-        refresh()
     }
 
-    private fun refresh() {
-        val perms = listOf(
-            "Localização" to Locator.hasPermission(this),
-            "Local. 2º plano" to (Build.VERSION.SDK_INT < 29 || Device.has(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION)),
-            "SMS" to (Device.has(this, Manifest.permission.RECEIVE_SMS) && Device.has(this, Manifest.permission.SEND_SMS)),
-            "Câmera" to Device.has(this, Manifest.permission.CAMERA),
-            "Microfone" to Recorder.hasPermission(this),
-            "Galeria" to Gallery.hasPermission(this),
-            "Telefone/SIM" to Device.has(this, Manifest.permission.READ_PHONE_STATE),
-            "Acesso notificações" to notifAccessOn(),
-            "Acessibilidade" to A11yService.connected(),
-            "Administrador" to Enforcer.isAdmin(this),
-            "Bateria livre" to getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName),
-            "Sobreposição" to Device.overlayAllowed(this),
-            "Device Owner" to Enforcer.isDeviceOwner(this),
-            "Root" to Shell.rootAvailable(),
-            "Shizuku" to Shell.shizukuGranted(),
-        )
-        status.text = buildString {
-            append(if (prefs.enabled && GuardService.running) "🟢 PROTEÇÃO ATIVA" else if (prefs.enabled) "🟡 Proteção ativada (serviço iniciando)" else "⚪ Proteção desligada")
-            if (prefs.stolen) append("\n🚨 MODO FURTO ATIVO")
-            append("\n\n")
-            perms.forEach { (n, ok) -> append(if (ok) "✅ " else "❌ ").append(n).append('\n') }
-        }.trim()
-        toggle.text = if (prefs.enabled) "⏹ Desativar proteção" else "▶️ Ativar proteção"
-        stolenBtn.visibility = if (prefs.stolen) View.VISIBLE else View.GONE
-        stolenBtn.text = "Sair do modo furto"
-        doBtn.visibility = if (Enforcer.isDeviceOwner(this)) View.VISIBLE else View.GONE
-        shizukuStatus.text = "Estado: " + Shell.shizukuStatus() +
-            if (Shell.rootAvailable()) " · root disponível" else ""
+    @Composable
+    private fun ShizukuCard() {
+        tick
+        SectionCard("Shizuku (poderes de adb sem root)", Icons.Filled.Terminal) {
+            Text(
+                "Instale o Shizuku, ligue a Depuração sem fio e inicie o serviço. Com ele, sem computador: concede " +
+                    "todas as permissões de uma vez, ativa o Device Owner e (enquanto roda) liga dados móveis, tira " +
+                    "do modo avião e controla a tela.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            val root = Shell.rootAvailable()
+            AssistChip(
+                onClick = {},
+                leadingIcon = { Icon(Icons.Filled.Info, null) },
+                label = { Text(Shell.shizukuStatus() + if (root) " · root disponível" else "") },
+            )
+            ActionButton("1. Autorizar este app no Shizuku") { toast(ShizukuSetup.requestPermission()); tick++ }
+            ActionButton("2. Conceder todas as permissões via Shizuku") {
+                runShizuku("Permissões") { ShizukuSetup.grantAll(this@MainActivity) }
+            }
+            ActionButton("3. Ativar Device Owner via Shizuku") { confirmSetDo() }
+        }
     }
+
+    @Composable
+    private fun DeviceOwnerCard() {
+        tick
+        SectionCard("Device Owner (recomendado)", Icons.Filled.AdminPanelSettings) {
+            Text(
+                "Dá poder para impedir o modo avião, ligar Wi-Fi/GPS, travar atalhos rápidos e bloquear " +
+                    "reset/desinstalação. Ative pelo botão do Shizuku acima ou, de um computador:\n\n" +
+                    "adb shell dpm set-device-owner $packageName/.AdminReceiver\n\n" +
+                    "Dados móveis não ligam nem pelo Device Owner: só com Shizuku ativo ou root.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (Enforcer.isDeviceOwner(this@MainActivity)) {
+                ActionButton("Remover Device Owner (antes de desinstalar)") { confirmReleaseDo() }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ widgets
+
+    @Composable
+    private fun Field(
+        value: String,
+        onChange: (String) -> Unit,
+        label: String,
+        password: Boolean = false,
+        keyboard: KeyboardType = KeyboardType.Text,
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onChange,
+            label = { Text(label) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            visualTransformation = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+        )
+    }
+
+    @Composable
+    private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+        Row(
+            Modifier.fillMaxWidth().clickableNoRipple { onChange(!checked) },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.width(8.dp))
+            Switch(checked = checked, onCheckedChange = onChange)
+        }
+    }
+
+    @Composable
+    private fun ActionButton(label: String, onClick: () -> Unit) {
+        OutlinedButton(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+            Text(label, textAlign = androidx.compose.ui.text.style.TextAlign.Start, modifier = Modifier.fillMaxWidth())
+        }
+    }
+
+    @Composable
+    private fun SaveButton() {
+        Button(onClick = { if (save()) toast("Configurações salvas") }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Filled.Save, null); Spacer(Modifier.width(6.dp)); Text("Salvar")
+        }
+    }
+
+    @Composable
+    private fun LoadingDialog(text: String) {
+        AlertDialog(
+            onDismissRequest = {},
+            confirmButton = {},
+            title = { Text("Aguarde") },
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(22.dp)); Spacer(Modifier.width(12.dp)); Text(text)
+                }
+            },
+        )
+    }
+
+    @Composable
+    private fun InfoDialog(title: String, message: String, onClose: () -> Unit) {
+        AlertDialog(
+            onDismissRequest = onClose,
+            confirmButton = { TextButton(onClick = onClose) { Text("OK") } },
+            title = { Text(title) },
+            text = { Text(message) },
+        )
+    }
+
+    @Composable
+    private fun ConfirmDialog(spec: ConfirmSpec) {
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text(spec.title) },
+            text = { Text(spec.message) },
+            confirmButton = {
+                TextButton(onClick = { confirm = null; spec.action() }) { Text("Confirmar") }
+            },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancelar") } },
+        )
+    }
+
+    @Composable
+    private fun AppPickerDialog() {
+        val apps = pickerApps
+        val selected = remember { mutableStateListOf<String>().apply { addAll(wipeSelection) } }
+        AlertDialog(
+            onDismissRequest = { showPicker = false },
+            title = { Text("Apps a remover no furto") },
+            text = {
+                if (apps == null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(22.dp)); Spacer(Modifier.width(12.dp)); Text("Carregando apps…")
+                    }
+                } else {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        apps.forEach { (pkg, name) ->
+                            Row(
+                                Modifier.fillMaxWidth().clickableNoRipple {
+                                    if (pkg in selected) selected.remove(pkg) else selected.add(pkg)
+                                },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(checked = pkg in selected, onCheckedChange = {
+                                    if (it) selected.add(pkg) else selected.remove(pkg)
+                                })
+                                Spacer(Modifier.width(4.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(name, style = MaterialTheme.typography.bodyMedium)
+                                    Text(pkg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = apps != null,
+                    onClick = {
+                        wipeSelection.clear(); wipeSelection.addAll(selected); showPicker = false
+                    },
+                ) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { showPicker = false }) { Text("Cancelar") } },
+        )
+    }
+
+    private fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier =
+        this.then(Modifier.clickable(interactionSource = androidx.compose.foundation.interaction.MutableInteractionSource(), indication = null) { onClick() })
+
+    // ------------------------------------------------------------------ dados / ações
+
+    private fun permsList(): List<Pair<String, Boolean>> = listOf(
+        "Localização" to Locator.hasPermission(this),
+        "Local. 2º plano" to (Build.VERSION.SDK_INT < 29 || Device.has(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION)),
+        "SMS" to (Device.has(this, Manifest.permission.RECEIVE_SMS) && Device.has(this, Manifest.permission.SEND_SMS)),
+        "Câmera" to Device.has(this, Manifest.permission.CAMERA),
+        "Microfone" to Recorder.hasPermission(this),
+        "Galeria" to Gallery.hasPermission(this),
+        "Telefone/SIM" to Device.has(this, Manifest.permission.READ_PHONE_STATE),
+        "Notificações" to notifAccessOn(),
+        "Acessibilidade" to A11yService.connected(),
+        "Administrador" to Enforcer.isAdmin(this),
+        "Bateria livre" to getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName),
+        "Sobreposição" to Device.overlayAllowed(this),
+        "Device Owner" to Enforcer.isDeviceOwner(this),
+        "Root" to Shell.rootAvailable(),
+        "Shizuku" to Shell.shizukuGranted(),
+    )
 
     private fun save(): Boolean {
-        val p = pin.text.toString().trim()
+        val p = pin.trim()
         if (p.isNotEmpty() && (p.length < 4 || p.contains(' '))) {
-            toast("O PIN precisa ter pelo menos 4 caracteres e não pode ter espaços")
+            toast("O PIN precisa ter ao menos 4 caracteres e sem espaços")
             return false
         }
-        prefs.botToken = token.text.toString()
-        prefs.chatId = chat.text.toString()
+        prefs.botToken = token
+        prefs.chatId = chat
         prefs.smsPin = p
-        prefs.trustedNumber = trusted.text.toString()
-        prefs.autoStolenSim = autoSim.isChecked
-        prefs.autoStolenFailed = autoFailed.isChecked
-        prefs.failedThreshold = threshold.text.toString().toIntOrNull() ?: 3
-        prefs.reportIntervalMin = interval.text.toString().toIntOrNull() ?: 5
-        prefs.smsIntervalMin = smsInterval.text.toString().toIntOrNull() ?: 15
-        prefs.blockQsLocked = blockQs.isChecked
-        prefs.blockReset = blockReset.isChecked
-        prefs.blockAirplaneAlways = blockAirplane.isChecked
-        prefs.forwardNotifications = fwdNotif.isChecked
-        prefs.wipeAppsUninstall = wipeUninstall.isChecked
+        prefs.trustedNumber = trusted
+        prefs.autoStolenSim = autoSim
+        prefs.autoStolenFailed = autoFailed
+        prefs.failedThreshold = threshold.toIntOrNull() ?: 3
+        prefs.reportIntervalMin = interval.toIntOrNull() ?: 5
+        prefs.smsIntervalMin = smsInterval.toIntOrNull() ?: 15
+        prefs.blockQsLocked = blockQs
+        prefs.blockReset = blockReset
+        prefs.blockAirplaneAlways = blockAirplane
+        prefs.forwardNotifications = fwdNotif
+        prefs.wipeAppsUninstall = wipeUninstall
         prefs.wipeApps = wipeSelection.joinToString(",")
         Thread { Enforcer.applyBaseline(this) }.start()
+        tick++
         return true
     }
 
@@ -335,17 +646,16 @@ class MainActivity : Activity() {
             prefs.enabled = true
             GuardService.start(this)
         }
-        status.postDelayed({ refresh() }, 800)
+        window.decorView.postDelayed({ tick++ }, 800)
     }
 
-    // ------------------------------------------------------------------ Telegram
-
     private fun detectChat() {
-        val t = token.text.toString().trim()
+        val t = token.trim()
         if (t.isBlank()) return toast("Cole o token primeiro")
         if (GuardService.running) {
-            return toast("Com a proteção ativa, o bot responde com seu chat ID: mande qualquer mensagem a ele.")
+            return toast("Com a proteção ativa, mande uma mensagem ao bot: ele responde com seu chat ID.")
         }
+        busy = "Procurando mensagem no bot…"
         Thread {
             val msg = try {
                 val updates = Telegram.getUpdates(t, -1, 0)
@@ -355,19 +665,20 @@ class MainActivity : Activity() {
                     val c = m?.getJSONObject("chat")
                     if (c == null) "Mensagem inválida" else {
                         val id = c.getLong("id").toString()
-                        runOnUiThread { chat.setText(id) }
+                        runOnUiThread { chat = id }
                         "Chat de ${c.optString("first_name")} detectado: $id"
                     }
                 }
             } catch (e: Exception) {
                 "Erro: ${e.message}"
             }
-            runOnUiThread { toast(msg) }
+            runOnUiThread { busy = null; info = "Detectar chat ID" to msg }
         }.start()
     }
 
     private fun testTelegram() {
         if (!save()) return
+        busy = "Enviando mensagem de teste…"
         Thread {
             val msg = try {
                 val me = Telegram.getMe(prefs.botToken)
@@ -376,44 +687,22 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 "Erro: ${e.message}"
             }
-            runOnUiThread { toast(msg) }
+            runOnUiThread { busy = null; info = "Testar Telegram" to msg }
         }.start()
     }
 
-    // ------------------------------------------------------------------ permissões
-
-    private fun updateWipeLabel() {
-        wipeAppsLabel.text = if (wipeSelection.isEmpty()) "Nenhum app selecionado."
-        else "${wipeSelection.size} app(s): " + wipeSelection.joinToString(", ") { AppRemover.label(this, it) }
-    }
-
-    private fun chooseWipeApps() {
-        val pm = packageManager
-        val toast = Toast.makeText(this, "Carregando apps…", Toast.LENGTH_SHORT).also { it.show() }
+    private fun openPicker() {
+        showPicker = true
+        pickerApps = null
         Thread {
-            // Apps com tela inicial (launcher), fora o próprio, ordenados por nome.
             val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val apps = runCatching { pm.queryIntentActivities(launch, 0) }.getOrNull().orEmpty()
+            val apps = runCatching { packageManager.queryIntentActivities(launch, 0) }.getOrNull().orEmpty()
                 .map { it.activityInfo.packageName }
                 .toSortedSet()
                 .filter { it != packageName }
                 .map { it to AppRemover.label(this, it) }
                 .sortedBy { it.second.lowercase() }
-            runOnUiThread {
-                toast.cancel()
-                if (apps.isEmpty()) return@runOnUiThread toast("Não consegui listar os apps.")
-                val labels = apps.map { "${it.second}\n${it.first}" }.toTypedArray()
-                val checked = apps.map { it.first in wipeSelection }.toBooleanArray()
-                AlertDialog.Builder(this)
-                    .setTitle("Apps a remover no furto")
-                    .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
-                    .setPositiveButton("OK") { _, _ ->
-                        wipeSelection = apps.filterIndexed { i, _ -> checked[i] }.map { it.first }.toMutableList()
-                        updateWipeLabel()
-                    }
-                    .setNegativeButton("Cancelar", null)
-                    .show()
-            }
+            runOnUiThread { pickerApps = apps }
         }.start()
     }
 
@@ -439,13 +728,13 @@ class MainActivity : Activity() {
         } else {
             list += Manifest.permission.READ_EXTERNAL_STORAGE
         }
-        requestPermissions(list.toTypedArray(), REQ_PERMS)
+        permLauncher.launch(list.toTypedArray())
     }
 
     private fun requestBackgroundLocation() {
         if (!Locator.hasPermission(this)) return toast("Conceda primeiro a localização básica")
         if (Build.VERSION.SDK_INT >= 29) {
-            requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), REQ_BG_LOC)
+            permLauncher.launch(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION))
         }
     }
 
@@ -455,7 +744,7 @@ class MainActivity : Activity() {
         val i = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
             .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, Enforcer.admin(this))
             .putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, getString(R.string.admin_desc))
-        startActivityForResult(i, REQ_ADMIN)
+        resultLauncher.launch(i)
     }
 
     @android.annotation.SuppressLint("BatteryLife")
@@ -465,18 +754,18 @@ class MainActivity : Activity() {
         startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        refresh()
-        if (GuardService.running) GuardService.start(this) // re-registra o serviço com as novas permissões
+    private fun openSettings(action: String, fallback: String) {
+        runCatching { startActivity(Intent(action)) }.onFailure { toast("Abra em $fallback") }
     }
 
     private fun runShizuku(title: String, block: () -> String) {
+        busy = "Executando via Shizuku…"
         Thread {
             val out = block()
             runOnUiThread {
-                AlertDialog.Builder(this).setTitle(title).setMessage(out).setPositiveButton("OK", null).show()
-                refresh()
+                busy = null
+                info = title to out
+                tick++
                 if (GuardService.running) GuardService.start(this)
             }
         }.start()
@@ -484,28 +773,18 @@ class MainActivity : Activity() {
 
     private fun confirmSetDo() {
         if (Enforcer.isDeviceOwner(this)) return toast("O app já é Device Owner")
-        AlertDialog.Builder(this)
-            .setTitle("Ativar Device Owner?")
-            .setMessage(
-                "Antes, remova TODAS as contas do aparelho (Google, Samsung, WhatsApp não conta) em " +
-                    "Configurações → Contas. Depois de ativar, pode adicioná-las de volta.\n\n" +
-                    "Para desinstalar o app no futuro, use \"Remover Device Owner\" aqui no app.",
-            )
-            .setPositiveButton("Ativar") { _, _ -> runShizuku("Device Owner") { ShizukuSetup.setDeviceOwner(this) } }
-            .setNegativeButton("Cancelar", null)
-            .show()
+        confirm = ConfirmSpec(
+            "Ativar Device Owner?",
+            "Antes, remova TODAS as contas do aparelho (Google, Samsung…) em Configurações → Contas. " +
+                "Depois de ativar, pode adicioná-las de volta. Para desinstalar no futuro, use “Remover Device Owner”.",
+        ) { runShizuku("Device Owner") { ShizukuSetup.setDeviceOwner(this) } }
     }
 
     private fun confirmReleaseDo() {
-        AlertDialog.Builder(this)
-            .setTitle("Remover Device Owner?")
-            .setMessage("As proteções avançadas (bloqueio do modo avião, reset etc.) deixam de funcionar. Para voltar será preciso o adb de novo.")
-            .setPositiveButton("Remover") { _, _ ->
-                toast(Enforcer.releaseDeviceOwner(this))
-                refresh()
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
+        confirm = ConfirmSpec(
+            "Remover Device Owner?",
+            "As proteções avançadas (bloqueio do modo avião, reset etc.) deixam de funcionar. Para voltar será preciso o adb de novo.",
+        ) { toast(Enforcer.releaseDeviceOwner(this)); tick++ }
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()

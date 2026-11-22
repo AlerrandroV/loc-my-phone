@@ -61,5 +61,8 @@ class Prefs(ctx: Context) {
     val wipeAppList: List<String>
         get() = wipeApps.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
+    var lockOverlay: Boolean get() = bool("lock_overlay", false); set(v) { putBool("lock_overlay", v) }
+    var lockMessage: String get() = str("lock_msg"); set(v) { putStr("lock_msg", v) }
+
     val telegramReady: Boolean get() = botToken.isNotBlank() && chatId.isNotBlank()
 }

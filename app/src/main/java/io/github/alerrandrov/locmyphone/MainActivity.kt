@@ -225,6 +225,10 @@ class MainActivity : Activity() {
             runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
                 .onFailure { toast("Abra em Configurações → Apps → Acesso a notificações") }
         }
+        button("Acessibilidade (controle da tela sem Shizuku/root + autodefesa)") {
+            runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                .onFailure { toast("Abra em Configurações → Acessibilidade → Loc My Phone") }
+        }
         note("Android 13+: se as permissões de SMS aparecerem bloqueadas (\"configuração restrita\"), abra Informações do app → ⋮ → \"Permitir configurações restritas\".")
 
         section("6. Shizuku (poderes de adb sem root e sem computador)")
@@ -270,6 +274,7 @@ class MainActivity : Activity() {
             "Galeria" to Gallery.hasPermission(this),
             "Telefone/SIM" to Device.has(this, Manifest.permission.READ_PHONE_STATE),
             "Acesso notificações" to notifAccessOn(),
+            "Acessibilidade" to A11yService.connected(),
             "Administrador" to Enforcer.isAdmin(this),
             "Bateria livre" to getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName),
             "Sobreposição" to Device.overlayAllowed(this),

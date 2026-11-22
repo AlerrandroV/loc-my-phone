@@ -105,6 +105,7 @@ class GuardService : Service() {
         main.postDelayed({ checkSim() }, 30_000)
         if (prefs.stolen || prefs.trackIntervalMin > 0) scheduleTick(60_000)
         if (Sms.pendingCount(this) > 0) Sms.scheduleRetry(this)
+        LockOverlay.restoreIfNeeded(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

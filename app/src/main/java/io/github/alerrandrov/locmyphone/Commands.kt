@@ -42,10 +42,13 @@ class Commands(private val svc: GuardService) {
             conectar – tira do modo avião, liga Wi-Fi/dados/GPS
             wifi on|off · dados on|off · lanterna on|off
 
-            🖥 Controle da tela (Shizuku ou root)
+            🖥 Controle da tela (Shizuku/root; ou acessibilidade)
             tela [grade] – print da tela (grade mostra coordenadas)
             toque X Y · deslizar X1 Y1 X2 Y2 · rolar cima|baixo
+            clicar <texto> – clica no botão com esse texto (acessibilidade)
+            lertela – lê o texto da tela atual (acessibilidade)
             digitar <texto> · tecla home|voltar|recentes|power|acordar|enter
+            overlay [texto] / destravar – cobre a tela com aviso em cima de tudo
             abrir <pacote> · apps – lista apps instalados
             sh <comando> – executa no shell
             termux <comando> – executa no ambiente do Termux
@@ -276,6 +279,20 @@ class Commands(private val svc: GuardService) {
                 if (argN.isEmpty()) return r.text("Uso: tecla home|voltar|recentes|power|acordar|enter|apagar|volume+|volume-")
                 screenAction(r, RemoteScreen.key(argN))
             }
+
+            "clicar", "click", "clique" -> {
+                if (arg.isEmpty()) return r.text("Uso: clicar <texto do botão> (ex.: clicar Confirmar)")
+                screenAction(r, RemoteScreen.clickText(arg))
+            }
+
+            "lertela", "ler", "readscreen" -> r.text(RemoteScreen.readScreen())
+
+            "overlay", "avisotela", "bloquearoverlay", "cadeado" -> {
+                val msg = arg.ifBlank { LockOverlay.defaultMessage(svc) }
+                r.text(LockOverlay.show(svc, msg))
+            }
+
+            "destravar", "unlock", "liberar", "removeroverlay" -> r.text(LockOverlay.hide(svc))
 
             "abrir", "open" -> {
                 if (!RemoteScreen.isSafePackage(arg)) return r.text("Uso: abrir <nome.do.pacote> (veja com \"apps\")")

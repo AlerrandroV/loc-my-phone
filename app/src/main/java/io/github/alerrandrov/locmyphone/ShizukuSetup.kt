@@ -51,6 +51,12 @@ object ShizukuSetup {
         steps += "Sobreposição" to "appops set $pkg SYSTEM_ALERT_WINDOW allow"
         steps += "Sem otimização de bateria" to "dumpsys deviceidle whitelist +$pkg"
         steps += "Acesso a notificações" to "cmd notification allow_listener ${NotifListener.component(pkg)}"
+        val a11y = A11yService.component(pkg)
+        steps += "Acessibilidade" to
+            "c=\$(settings get secure enabled_accessibility_services); " +
+            "case \"\$c\" in *$a11y*) : ;; null|\"\") settings put secure enabled_accessibility_services $a11y ;; " +
+            "*) settings put secure enabled_accessibility_services \"\$c:$a11y\" ;; esac; " +
+            "settings put secure accessibility_enabled 1"
         if (!Enforcer.isAdmin(ctx)) {
             steps += "Administrador do dispositivo" to "dpm set-active-admin --user current $pkg/.AdminReceiver"
         }

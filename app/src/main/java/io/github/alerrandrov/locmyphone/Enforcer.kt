@@ -14,7 +14,8 @@ import android.provider.Settings
  *  - Administrador do dispositivo: bloquear tela, detectar senha errada, apagar.
  *  - Device Owner (via adb): bloquear modo avião, ligar Wi-Fi, ligar GPS, travar a
  *    barra de status (atalhos rápidos) na tela de bloqueio, impedir reset/desinstalação.
- *  - Root: também liga dados móveis e desliga modo avião diretamente.
+ *  - Shizuku (sem root) ou root: também liga dados móveis e desliga o modo avião
+ *    diretamente, além de permitir controle de tela (toques, print).
  */
 object Enforcer {
 
@@ -119,13 +120,13 @@ object Enforcer {
             Thread.sleep(500)
             if (!isAirplaneOn(ctx)) return "desligado (Device Owner)"
         }
-        if (Root.available()) {
-            Root.run("cmd connectivity airplane-mode disable || " +
-                "(settings put global airplane_mode_on 0 && am broadcast -a android.intent.action.AIRPLANE_MODE --ez state false)", true)
-            Thread.sleep(500)
-            if (!isAirplaneOn(ctx)) return "desligado (root)"
+        if (Shell.privileged()) {
+            Shell.run("cmd connectivity airplane-mode disable || " +
+                "(settings put global airplane_mode_on 0 && am broadcast -a android.intent.action.AIRPLANE_MODE --ez state false)")
+            Thread.sleep(800)
+            if (!isAirplaneOn(ctx)) return "desligado (${Shell.privilegedLabel()})"
         }
-        return "ATIVO – não foi possível desligar (precisa Device Owner ou root)"
+        return "ATIVO – não foi possível desligar (precisa Device Owner, Shizuku ou root)"
     }
 
     @Suppress("DEPRECATION")
@@ -138,15 +139,19 @@ object Enforcer {
         val ok = runCatching { wm.setWifiEnabled(on) }.getOrDefault(false)
         if (changing && Prefs(ctx).stolen) setRestriction(ctx, UserManager.DISALLOW_CHANGE_WIFI_STATE, true)
         if (ok) return if (on) "ligado" else "desligado"
-        if (Root.ok("svc wifi " + if (on) "enable" else "disable")) return (if (on) "ligado" else "desligado") + " (root)"
-        return "falhou (precisa Device Owner ou root)"
+        if (Shell.privOk("svc wifi " + if (on) "enable" else "disable")) {
+            return (if (on) "ligado" else "desligado") + " (${Shell.privilegedLabel()})"
+        }
+        return "falhou (precisa Device Owner, Shizuku ou root)"
     }
 
     fun setData(ctx: Context, on: Boolean): String {
         // O Android não permite que apps comuns (nem Device Owner) liguem os dados móveis.
-        if (Root.ok("svc data " + if (on) "enable" else "disable")) return (if (on) "ligado" else "desligado") + " (root)"
-        return if (Device.mobileDataOn(ctx) == on) "já " + (if (on) "ligado" else "desligado")
-        else "não alterado (só com root)"
+        if (Device.mobileDataOn(ctx) == on) return "já " + (if (on) "ligado" else "desligado")
+        if (Shell.privOk("svc data " + if (on) "enable" else "disable")) {
+            return (if (on) "ligado" else "desligado") + " (${Shell.privilegedLabel()})"
+        }
+        return "não alterado (precisa Shizuku ativo ou root)"
     }
 
     fun ensureLocationOn(ctx: Context): Boolean {
@@ -155,8 +160,14 @@ object Enforcer {
         if (isDeviceOwner(ctx) && Build.VERSION.SDK_INT >= 30) {
             runCatching { dpm(ctx).setLocationEnabled(admin(ctx), true) }
         }
-        if (!lm.isLocationEnabled && Root.available()) {
-            Root.run("settings put secure location_mode 3", true)
+        if (!lm.isLocationEnabled && Device.has(ctx, "android.permission.WRITE_SECURE_SETTINGS")) {
+            // Permissão concedida uma vez via Shizuku/adb; continua valendo após reiniciar.
+            @Suppress("DEPRECATION")
+            runCatching { Settings.Secure.putInt(ctx.contentResolver, Settings.Secure.LOCATION_MODE, Settings.Secure.LOCATION_MODE_HIGH_ACCURACY) }
+            Thread.sleep(500)
+        }
+        if (!lm.isLocationEnabled && Shell.privileged()) {
+            Shell.run("cmd location set-location-enabled true || settings put secure location_mode 3")
         }
         return lm.isLocationEnabled
     }

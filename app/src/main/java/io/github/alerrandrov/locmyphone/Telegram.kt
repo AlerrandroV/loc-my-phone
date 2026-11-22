@@ -66,15 +66,18 @@ object Telegram {
             mapOf(
                 "offset" to offset.toString(),
                 "timeout" to timeoutSec.toString(),
-                "allowed_updates" to "[\"message\"]",
+                "allowed_updates" to "[\"message\",\"callback_query\"]",
             ),
             readTimeoutMs = (timeoutSec + 15) * 1000,
         ).getJSONArray("result")
 
-    fun sendMessage(token: String, chatId: String, text: String) {
-        // Limite do Telegram: 4096 caracteres por mensagem.
-        text.chunked(4000).forEach {
-            call(token, "sendMessage", mapOf("chat_id" to chatId, "text" to it))
+    fun sendMessage(token: String, chatId: String, text: String, markup: String? = null) {
+        // Limite do Telegram: 4096 caracteres por mensagem. O teclado vai na última parte.
+        val chunks = text.chunked(4000)
+        chunks.forEachIndexed { i, chunk ->
+            val params = mutableMapOf("chat_id" to chatId, "text" to chunk)
+            if (markup != null && i == chunks.lastIndex) params["reply_markup"] = markup
+            call(token, "sendMessage", params)
         }
     }
 
@@ -85,25 +88,62 @@ object Telegram {
         )
     }
 
-    fun sendPhoto(token: String, chatId: String, file: File, caption: String) {
+    fun answerCallback(token: String, id: String, text: String = "") {
+        call(token, "answerCallbackQuery", mapOf("callback_query_id" to id, "text" to text))
+    }
+
+    /** Menu "/" do Telegram. */
+    fun setCommands(token: String, commands: List<Pair<String, String>>) {
+        val arr = JSONArray()
+        commands.forEach { (c, d) -> arr.put(JSONObject().put("command", c).put("description", d)) }
+        call(token, "setMyCommands", mapOf("commands" to arr.toString()))
+    }
+
+    fun sendPhoto(token: String, chatId: String, file: File, caption: String, markup: String? = null) =
+        sendPhoto(token, chatId, file.readBytes(), file.name, caption, markup)
+
+    fun sendPhoto(
+        token: String, chatId: String, bytes: ByteArray, name: String, caption: String, markup: String? = null,
+    ) {
         val boundary = "----locmyphone${System.currentTimeMillis()}"
         val conn = open(token, "sendPhoto", 60_000)
         conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
         DataOutputStream(conn.outputStream).use { out ->
-            fun field(name: String, value: String) {
+            fun field(n: String, value: String) {
                 out.writeBytes("--$boundary\r\n")
-                out.writeBytes("Content-Disposition: form-data; name=\"$name\"\r\n\r\n")
+                out.writeBytes("Content-Disposition: form-data; name=\"$n\"\r\n\r\n")
                 out.write(value.toByteArray(Charsets.UTF_8))
                 out.writeBytes("\r\n")
             }
             field("chat_id", chatId)
             field("caption", caption.take(1000))
+            if (markup != null) field("reply_markup", markup)
             out.writeBytes("--$boundary\r\n")
-            out.writeBytes("Content-Disposition: form-data; name=\"photo\"; filename=\"${file.name}\"\r\n")
+            out.writeBytes("Content-Disposition: form-data; name=\"photo\"; filename=\"$name\"\r\n")
             out.writeBytes("Content-Type: image/jpeg\r\n\r\n")
-            file.inputStream().use { it.copyTo(out) }
+            out.write(bytes)
             out.writeBytes("\r\n--$boundary--\r\n")
         }
         read(conn)
+    }
+
+    // ------------------------------------------------------------ teclados
+
+    /** Teclado fixo (botões embaixo do campo de texto). */
+    fun replyKeyboard(rows: List<List<String>>): String {
+        val kb = JSONArray()
+        rows.forEach { r -> kb.put(JSONArray().apply { r.forEach { put(JSONObject().put("text", it)) } }) }
+        return JSONObject().put("keyboard", kb).put("resize_keyboard", true).put("is_persistent", true).toString()
+    }
+
+    /** Botões dentro da mensagem: pares (rótulo, comando). */
+    fun inlineKeyboard(rows: List<List<Pair<String, String>>>): String {
+        val kb = JSONArray()
+        rows.forEach { r ->
+            kb.put(JSONArray().apply {
+                r.forEach { (label, data) -> put(JSONObject().put("text", label).put("callback_data", data.take(64))) }
+            })
+        }
+        return JSONObject().put("inline_keyboard", kb).toString()
     }
 }

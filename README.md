@@ -1,8 +1,15 @@
 # Loc My Phone – antifurto Android
 
-App antifurto para o seu próprio celular Android (9 ou superior). Controle remoto pelo **Telegram** quando
-o aparelho tem internet e localização por **SMS** quando não tem. Sem servidor próprio, sem Google Play
-Services, sem dependências externas.
+App antifurto para o seu próprio celular Android (9 ou superior), com **dois bots** que aceitam os
+mesmos comandos:
+
+- **Bot de SMS** – funciona **sem internet**. Os comandos chegam por SMS e a resposta volta por SMS
+  (curta, sem emoji). Se a resposta não puder sair (sem sinal, sem crédito, remetente oculto), ela fica
+  numa fila e é reenviada a cada 3 min, e uma cópia vai para o Telegram assim que houver internet.
+- **Bot do Telegram** – quando há internet: botões, menu, fotos, prints e **controle remoto da tela**.
+
+Sem servidor próprio e sem Google Play Services. Integração opcional com **Shizuku** para ter poderes
+de adb sem root.
 
 ## O que ele faz
 
@@ -15,7 +22,9 @@ Services, sem dependências externas.
 | Foto do intruso | Câmera frontal após senhas erradas ou por comando |
 | Avisa troca de chip | Telegram + SMS enviado **pelo chip novo** ao seu número de confiança (revela o número do ladrão) |
 | Sobrevive a reinício | Roda em Direct Boot: funciona mesmo antes de alguém desbloquear o aparelho |
-| Fila offline | Mensagens que não saíram são reenviadas quando a internet volta |
+| Fila offline | Mensagens do Telegram que não saíram são reenviadas quando a internet volta; SMS que falharam são reenviados automaticamente |
+| Controle da tela | Print da tela com botões (voltar, home, rolar…), toques, gestos, digitação, abrir apps (Shizuku ou root) |
+| Espelho SMS → Telegram | Todo comando recebido por SMS e sua resposta aparecem também no Telegram |
 
 ### Comandos
 
@@ -36,23 +45,48 @@ conectar            desliga modo avião e liga Wi-Fi/dados/GPS
 wifi on|off
 dados on|off        (só com root)
 lanterna on|off
-sh <comando>        executa no shell (com su se houver root)
 apagar <PIN>        apaga TODO o aparelho (irreversível)
+
+# Controle da tela – Shizuku ou root
+tela [grade]        print da tela (com "grade" mostra as coordenadas)
+toque X Y           toca na tela
+deslizar X1 Y1 X2 Y2 [ms]
+rolar cima|baixo
+digitar <texto>
+tecla home|voltar|recentes|power|acordar|enter|apagar|volume+|volume-
+abrir <pacote>      abre um app (veja os nomes com "apps")
+apps                lista os apps instalados
+sh <comando>        executa no shell (root > Shizuku > sem privilégio)
 ```
+
+No Telegram há um teclado fixo com os comandos principais, o menu `/` e botões nos alertas. Cada print
+da tela vem com botões (⬅️ Voltar, 🏠 Home, ⬆️⬇️ Rolar, 🔄 Atualizar…) e, depois de cada toque, o bot
+manda um print novo – dá para navegar no celular só pelo chat.
+
+Por SMS, `PIN ajuda` devolve a lista resumida. `PIN rastrear 10` faz o aparelho mandar a posição por SMS
+para quem pediu enquanto estiver sem internet (no máximo a cada "intervalo de SMS" configurado).
 
 ## O que o Android permite (seja realista)
 
-O Android bloqueia, de propósito, apps comuns de mexer em rádio. Por isso o app tem três níveis:
+O Android bloqueia, de propósito, apps comuns de mexer em rádio. Por isso o app usa o que estiver
+disponível:
 
-| Ação | App comum + admin | **Device Owner** | Root |
-|---|:-:|:-:|:-:|
-| Localizar, alarme, bloquear, foto, SMS, apagar | ✅ | ✅ | ✅ |
-| Impedir/desligar o modo avião | ❌ | ✅ (Android 9+) | ✅ |
-| Ligar Wi-Fi | ❌ | ✅ | ✅ |
-| Ligar GPS | ❌ | ✅ (Android 11+) | ✅ |
-| Travar atalhos rápidos com a tela bloqueada | ❌ | ✅ | – |
-| Bloquear reset de fábrica / modo seguro / desinstalação | ❌ | ✅ | – |
-| **Ligar dados móveis** | ❌ | ❌ | ✅ |
+| Ação | App comum + admin | **Device Owner** | Shizuku ativo | Root |
+|---|:-:|:-:|:-:|:-:|
+| Localizar, alarme, bloquear, foto, SMS, apagar | ✅ | ✅ | ✅ | ✅ |
+| Impedir o modo avião (com tela bloqueada) | ❌ | ✅ | ❌ | – |
+| Desligar o modo avião já ligado | ❌ | ✅ (Android 9+) | ✅ | ✅ |
+| Ligar Wi-Fi | ❌ | ✅ | ✅ | ✅ |
+| Ligar GPS | ❌ | ✅ (Android 11+) | ✅ | ✅ |
+| **Ligar dados móveis** | ❌ | ❌ | ✅ | ✅ |
+| Controle da tela (print, toques) | ❌ | ❌ | ✅ | ✅ |
+| Travar atalhos rápidos com a tela bloqueada | ❌ | ✅ | – | – |
+| Bloquear reset de fábrica / modo seguro / desinstalação | ❌ | ✅ | – | – |
+
+**Shizuku sem root para de rodar quando o celular reinicia** (e para religar precisa de Wi-Fi e da
+depuração sem fio). Por isso ele é ótimo para a **configuração** – o que ele faz nela é permanente – e um
+bônus durante o uso, mas a defesa principal continua sendo o Device Owner. Dica: no app Shizuku, ative
+"Iniciar na inicialização" (Android 13+, só funciona se o aparelho conectar a um Wi-Fi conhecido).
 
 Limites que nenhum app resolve: desligar o aparelho pelo botão, tirar a bateria, reset pelo modo recovery
 (contra isso, mantenha uma conta Google no aparelho – a proteção FRP impede o uso depois do reset) e
@@ -78,11 +112,22 @@ bloqueada, ninguém consiga ligar o modo avião, e **avisar por SMS** quando est
 Defina um **PIN** (≥ 4 caracteres, sem espaços) e um **número de confiança** (de alguém da família ou
 seu segundo número). De qualquer celular, envie `PIN local` para o número do aparelho.
 
+### Shizuku (recomendado para quem não tem root)
+
+1. Instale o [Shizuku](https://shizuku.rikka.app/) e inicie-o pela **Depuração sem fio**
+   (Opções do desenvolvedor; o próprio app do Shizuku explica o pareamento).
+2. No Loc My Phone, seção **Shizuku**:
+   1. **Autorizar este app no Shizuku**;
+   2. **Conceder todas as permissões via Shizuku** – inclui localização "o tempo todo", SMS (contorna a
+      "configuração restrita"), sobreposição, bateria, administrador e `WRITE_SECURE_SETTINGS`
+      (permite ligar o GPS mesmo sem Device Owner). Tudo isso continua valendo após reiniciar;
+   3. **Ativar Device Owner via Shizuku** – veja abaixo.
+
 ### Device Owner (recomendado)
 
-Precisa de um computador com `adb` e depuração USB ligada. O Android só aceita se **não houver contas**
-no aparelho: remova temporariamente as contas em *Configurações → Contas*, rode o comando e adicione-as de
-volta.
+O Android só aceita se **não houver contas** no aparelho: remova temporariamente as contas em
+*Configurações → Contas*, ative e adicione-as de volta. Pode ser pelo botão do Shizuku no app ou por um
+computador com `adb`:
 
 ```sh
 adb shell dpm set-device-owner io.github.alerrandrov.locmyphone/.AdminReceiver

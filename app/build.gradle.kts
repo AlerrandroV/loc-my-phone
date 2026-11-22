@@ -49,3 +49,9 @@ android {
         abortOnError = false
     }
 }
+
+dependencies {
+    // Shizuku: comandos com privilégio de adb sem root (https://shizuku.rikka.app)
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+}

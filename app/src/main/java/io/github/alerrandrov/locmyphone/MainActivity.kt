@@ -51,14 +51,25 @@ class MainActivity : Activity() {
     private lateinit var toggle: Button
     private lateinit var stolenBtn: Button
     private lateinit var doBtn: Button
+    private lateinit var shizukuStatus: TextView
+
+    private val shizukuListener = rikka.shizuku.Shizuku.OnRequestPermissionResultListener { _, _ ->
+        runOnUiThread { if (::status.isInitialized) refresh() }
+    }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        runCatching { rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuListener) }
         unlocked = savedInstanceState?.getBoolean("unlocked") == true
         if (unlocked) build() else authenticate()
+    }
+
+    override fun onDestroy() {
+        runCatching { rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuListener) }
+        super.onDestroy()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -193,13 +204,32 @@ class MainActivity : Activity() {
         }
         note("Android 13+: se as permissões de SMS aparecerem bloqueadas (\"configuração restrita\"), abra Informações do app → ⋮ → \"Permitir configurações restritas\".")
 
-        section("6. Device Owner (recomendado)")
+        section("6. Shizuku (poderes de adb sem root e sem computador)")
+        note(
+            "Instale o app Shizuku, ligue a Depuração sem fio nas Opções do desenvolvedor e inicie o " +
+                "Shizuku pelo próprio app dele. Com ele você pode, sem computador:\n" +
+                "• conceder todas as permissões de uma vez (inclusive as \"restritas\" de SMS);\n" +
+                "• ativar o Device Owner;\n" +
+                "• enquanto o Shizuku estiver rodando: ligar dados móveis, tirar do modo avião e controlar a " +
+                "tela pelo Telegram (print, toques, digitação).\n" +
+                "Sem root, o Shizuku para quando o celular reinicia; as permissões e o Device Owner continuam.",
+        )
+        shizukuStatus = TextView(this).apply { setPadding(0, dp(4), 0, dp(4)) }
+        root.addView(shizukuStatus)
+        button("1. Autorizar este app no Shizuku") { toast(ShizukuSetup.requestPermission()); refresh() }
+        button("2. Conceder todas as permissões via Shizuku") {
+            runShizuku("Permissões") { ShizukuSetup.grantAll(this) }
+        }
+        button("3. Ativar Device Owner via Shizuku") { confirmSetDo() }
+
+        section("7. Device Owner (recomendado)")
         note(
             "Dá ao app poder para impedir o modo avião, ligar Wi-Fi e GPS, travar os atalhos rápidos " +
                 "na tela de bloqueio e bloquear reset/desinstalação. Configure pelo computador com o adb " +
-                "(é preciso remover temporariamente as contas em Configurações → Contas):\n\n" +
+                "(é preciso remover temporariamente as contas em Configurações → Contas). Use o botão do " +
+                "Shizuku acima ou, de um computador:\n\n" +
                 "adb shell dpm set-device-owner $packageName/.AdminReceiver\n\n" +
-                "Dados móveis não podem ser ligados por apps comuns no Android; só com root.",
+                "Dados móveis não podem ser ligados nem pelo Device Owner: só com Shizuku ativo ou root.",
         )
         doBtn = button("Remover Device Owner (antes de desinstalar)") { confirmReleaseDo() }
 
@@ -218,7 +248,8 @@ class MainActivity : Activity() {
             "Bateria livre" to getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName),
             "Sobreposição" to Device.overlayAllowed(this),
             "Device Owner" to Enforcer.isDeviceOwner(this),
-            "Root" to Root.available(),
+            "Root" to Shell.rootAvailable(),
+            "Shizuku" to Shell.shizukuGranted(),
         )
         status.text = buildString {
             append(if (prefs.enabled && GuardService.running) "🟢 PROTEÇÃO ATIVA" else if (prefs.enabled) "🟡 Proteção ativada (serviço iniciando)" else "⚪ Proteção desligada")
@@ -230,6 +261,8 @@ class MainActivity : Activity() {
         stolenBtn.visibility = if (prefs.stolen) View.VISIBLE else View.GONE
         stolenBtn.text = "Sair do modo furto"
         doBtn.visibility = if (Enforcer.isDeviceOwner(this)) View.VISIBLE else View.GONE
+        shizukuStatus.text = "Estado: " + Shell.shizukuStatus() +
+            if (Shell.rootAvailable()) " · root disponível" else ""
     }
 
     private fun save(): Boolean {
@@ -355,6 +388,31 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         refresh()
         if (GuardService.running) GuardService.start(this) // re-registra o serviço com as novas permissões
+    }
+
+    private fun runShizuku(title: String, block: () -> String) {
+        Thread {
+            val out = block()
+            runOnUiThread {
+                AlertDialog.Builder(this).setTitle(title).setMessage(out).setPositiveButton("OK", null).show()
+                refresh()
+                if (GuardService.running) GuardService.start(this)
+            }
+        }.start()
+    }
+
+    private fun confirmSetDo() {
+        if (Enforcer.isDeviceOwner(this)) return toast("O app já é Device Owner")
+        AlertDialog.Builder(this)
+            .setTitle("Ativar Device Owner?")
+            .setMessage(
+                "Antes, remova TODAS as contas do aparelho (Google, Samsung, WhatsApp não conta) em " +
+                    "Configurações → Contas. Depois de ativar, pode adicioná-las de volta.\n\n" +
+                    "Para desinstalar o app no futuro, use \"Remover Device Owner\" aqui no app.",
+            )
+            .setPositiveButton("Ativar") { _, _ -> runShizuku("Device Owner") { ShizukuSetup.setDeviceOwner(this) } }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     private fun confirmReleaseDo() {

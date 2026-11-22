@@ -45,6 +45,7 @@ class GuardService : Service() {
         const val ACTION_PHOTO = "photo"
         const val ACTION_INTRUDER = "intruder"
         const val ACTION_ALERT = "alert"
+        const val ACTION_SMS_RETRY = "sms_retry"
         const val EXTRA_CMD = "cmd"
         const val EXTRA_SMS_FROM = "sms_from"
         const val EXTRA_PATH = "path"
@@ -101,6 +102,7 @@ class GuardService : Service() {
         }
         main.postDelayed({ checkSim() }, 30_000)
         if (prefs.stolen || prefs.trackIntervalMin > 0) scheduleTick(60_000)
+        if (Sms.pendingCount(this) > 0) Sms.scheduleRetry(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -110,7 +112,13 @@ class GuardService : Service() {
                 val cmd = intent.getStringExtra(EXTRA_CMD) ?: return START_STICKY
                 val from = intent.getStringExtra(EXTRA_SMS_FROM)
                 val reply = if (from != null) SmsReply(from) else TgReply()
-                pool.execute { withWakeLock { commands.handle(cmd, reply) } }
+                pool.execute {
+                    withWakeLock {
+                        // Todo comando recebido por SMS fica registrado também no Telegram.
+                        if (from != null) tg("📩 Comando por SMS de $from: $cmd")
+                        commands.handle(cmd, reply)
+                    }
+                }
             }
             ACTION_TICK -> onTick()
             ACTION_PHOTO -> {
@@ -118,11 +126,14 @@ class GuardService : Service() {
                 val text = intent.getStringExtra(EXTRA_TEXT)
                 val caption = intent.getStringExtra(EXTRA_CAPTION) ?: "📷"
                 pool.execute {
-                    if (path != null) sendPhoto(File(path), caption) else tg("📷 Foto falhou: $text")
+                    if (path != null) sendPhoto(File(path), caption) else tg("📷 Foto falhou: $text", Commands.ALERT_KB)
                 }
             }
             ACTION_INTRUDER -> pool.execute { withWakeLock { onIntruder() } }
             ACTION_ALERT -> intent.getStringExtra(EXTRA_TEXT)?.let { t -> pool.execute { alert(t, t) } }
+            ACTION_SMS_RETRY -> pool.execute {
+                if (Sms.retryPending(this) > 0) Sms.scheduleRetry(this)
+            }
         }
         return START_STICKY
     }
@@ -208,12 +219,25 @@ class GuardService : Service() {
                     Thread.sleep(15_000)
                     continue
                 }
+                if (prefs.commandsSetFor != token) {
+                    Telegram.setCommands(token, Commands.MENU)
+                    prefs.commandsSetFor = token
+                }
                 val updates = Telegram.getUpdates(token, prefs.tgOffset, 50)
                 backoff = 5_000L
                 flushOutbox()
                 for (i in 0 until updates.length()) {
                     val u = updates.getJSONObject(i)
                     prefs.tgOffset = u.getLong("update_id") + 1
+                    u.optJSONObject("callback_query")?.let { cq ->
+                        // Toque num botão inline: o "data" do botão é o próprio comando.
+                        runCatching { Telegram.answerCallback(token, cq.getString("id")) }
+                        val chat = cq.optJSONObject("message")?.optJSONObject("chat")?.optLong("id")?.toString()
+                        val data = cq.optString("data")
+                        if (chat != null && chat == prefs.chatId && data.isNotBlank()) {
+                            pool.execute { withWakeLock { commands.handle(data, TgReply()) } }
+                        }
+                    }
                     val msg = u.optJSONObject("message") ?: continue
                     val chat = msg.getJSONObject("chat").getLong("id").toString()
                     val text = msg.optString("text", "").trim()
@@ -268,50 +292,66 @@ class GuardService : Service() {
         }
     }
 
-    fun tg(text: String): Boolean = deliver { Telegram.sendMessage(prefs.botToken, prefs.chatId, text) }
+    fun tg(text: String, markup: String? = null): Boolean =
+        deliver { Telegram.sendMessage(prefs.botToken, prefs.chatId, text, markup) }
+
+    fun tgPhoto(bytes: ByteArray, caption: String, markup: String? = null): Boolean =
+        deliver { Telegram.sendPhoto(prefs.botToken, prefs.chatId, bytes, "tela.jpg", caption, markup) }
 
     fun tgLocation(l: Location): Boolean =
         deliver { Telegram.sendLocation(prefs.botToken, prefs.chatId, l.latitude, l.longitude) }
 
     fun sendPhoto(f: File, caption: String): Boolean = deliver {
-        Telegram.sendPhoto(prefs.botToken, prefs.chatId, f, caption)
+        Telegram.sendPhoto(prefs.botToken, prefs.chatId, f, caption, Commands.ALERT_KB)
         f.delete()
     }
 
     /** Alerta automático: Telegram se der; senão SMS ao número de confiança. */
     fun alert(tgText: String, smsText: String) {
-        val sent = tg(tgText) // se falhar, fica na fila para quando a internet voltar
+        val sent = tg(tgText, Commands.ALERT_KB) // se falhar, fica na fila para quando a internet voltar
         if (!sent && prefs.trustedNumber.isNotBlank()) Sms.send(this, prefs.trustedNumber, smsText)
     }
 
     interface Reply {
         val isSms: Boolean
-        fun text(s: String)
-        fun location(l: Location?)
+        /** Telegram: "tg"; SMS: número de quem mandou. */
         val tag: String
+        fun text(s: String, markup: String? = null)
+        fun photo(jpeg: ByteArray, caption: String, markup: String? = null)
+        fun location(l: Location?)
     }
 
     inner class TgReply : Reply {
         override val isSms = false
         override val tag = "tg"
-        override fun text(s: String) { tg(s) }
+        override fun text(s: String, markup: String?) { tg(s, markup) }
+        override fun photo(jpeg: ByteArray, caption: String, markup: String?) { tgPhoto(jpeg, caption, markup) }
         override fun location(l: Location?) {
             if (l != null) tgLocation(l)
-            tg(Locator.describe(l, sms = false) + "\n🔋 " + Device.battery(this@GuardService))
+            tg(Locator.describe(l, sms = false) + "\n🔋 " + Device.battery(this@GuardService), Commands.ALERT_KB)
         }
     }
 
-    inner class SmsReply(val number: String) : Reply {
+    /**
+     * Resposta por SMS: texto curto e sem emoji, com reenvio automático se falhar.
+     * Uma cópia vai para o Telegram (na fila, se offline), porque nem sempre o SMS
+     * consegue ser respondido – sem sinal, sem crédito ou remetente oculto.
+     */
+    inner class SmsReply(private val number: String) : Reply {
         override val isSms = true
         override val tag = number
-        override fun text(s: String) { Sms.send(this@GuardService, number, s.take(600)) }
+        override fun text(s: String, markup: String?) {
+            Sms.send(this@GuardService, number, s)
+            tg("↪️ Resposta por SMS para $number:\n$s")
+        }
+        override fun photo(jpeg: ByteArray, caption: String, markup: String?) {
+            tgPhoto(jpeg, caption, markup)
+            Sms.send(this@GuardService, number, "Imagem enviada ao Telegram.")
+        }
         override fun location(l: Location?) {
-            text(Locator.describe(l, sms = true) + " bat " + Device.battery(this@GuardService))
-            // Também manda ao Telegram (fica na fila se offline).
-            if (l != null && prefs.telegramReady) {
-                tgLocation(l)
-                tg("Localização pedida por SMS de $number\n" + Locator.describe(l, sms = false))
-            }
+            Sms.send(this@GuardService, number, Locator.describe(l, sms = true) + " bat " + Device.battery(this@GuardService))
+            if (l != null) tgLocation(l)
+            tg("📍 Localização pedida por SMS de $number\n" + Locator.describe(l, sms = false))
         }
     }
 
@@ -333,8 +373,10 @@ class GuardService : Service() {
         if (prefs.trackIntervalMin > 0) scheduleTick(prefs.trackIntervalMin * 60_000L) else cancelTick()
     }
 
-    fun setTracking(minutes: Int) {
+    /** [smsTo]: número que pediu por SMS (recebe as posições por SMS quando offline). */
+    fun setTracking(minutes: Int, smsTo: String) {
         prefs.trackIntervalMin = minutes
+        prefs.trackSmsTo = if (minutes > 0) smsTo else ""
         if (minutes > 0) scheduleTick(2_000) else if (!prefs.stolen) cancelTick()
     }
 
@@ -373,12 +415,20 @@ class GuardService : Service() {
                     if (loc != null) tgLocation(loc)
                     tg("$header\n" + Locator.describe(loc, sms = false) +
                         "\n🔋 ${Device.battery(this)} | 🌐 ${Device.networkName(this)}")
-                } else if (prefs.stolen && prefs.trustedNumber.isNotBlank()) {
+                } else {
+                    // Offline: manda por SMS (com intervalo mínimo para não gastar crédito).
+                    val to = buildSet {
+                        if (prefs.stolen && prefs.trustedNumber.isNotBlank()) add(prefs.trustedNumber)
+                        if (prefs.trackIntervalMin > 0 && prefs.trackSmsTo.isNotBlank()) add(prefs.trackSmsTo)
+                    }
                     val now = System.currentTimeMillis()
-                    if (now - prefs.lastSmsReport >= prefs.smsIntervalMin * 60_000L) {
+                    if (to.isNotEmpty() && now - prefs.lastSmsReport >= prefs.smsIntervalMin * 60_000L) {
                         prefs.lastSmsReport = now
-                        Sms.send(this, prefs.trustedNumber,
-                            "LocMyPhone FURTO (offline): " + Locator.describe(loc, sms = true) + " bat " + Device.battery(this))
+                        val label = if (prefs.stolen) "FURTO" else "RASTREIO"
+                        to.forEach {
+                            Sms.send(this, it, "LocMyPhone $label (offline): " + Locator.describe(loc, sms = true) +
+                                " bat " + Device.battery(this))
+                        }
                     }
                 }
             }

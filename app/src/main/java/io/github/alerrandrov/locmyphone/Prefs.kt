@@ -38,6 +38,10 @@ class Prefs(ctx: Context) {
     var simFingerprint: String get() = str("sim_fp"); set(v) { putStr("sim_fp", v) }
     var simKnown: Boolean get() = bool("sim_known", false); set(v) { putBool("sim_known", v) }
     var lastLocation: String get() = str("last_loc"); set(v) { putStr("last_loc", v) }
+    var smsQueue: String get() = str("sms_queue"); set(v) { putStr("sms_queue", v) }
+    /** Número que pediu "rastrear" por SMS: recebe as posições por SMS enquanto estiver offline. */
+    var trackSmsTo: String get() = str("track_sms_to"); set(v) { putStr("track_sms_to", v) }
+    var commandsSetFor: String get() = str("cmds_set_for"); set(v) { putStr("cmds_set_for", v) }
 
     // Opções
     var autoStolenSim: Boolean get() = bool("auto_sim", true); set(v) { putBool("auto_sim", v) }

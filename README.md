@@ -23,7 +23,9 @@ de adb sem root.
 | Avisa troca de chip | Telegram + SMS enviado **pelo chip novo** ao seu número de confiança (revela o número do ladrão) |
 | Sobrevive a reinício | Roda em Direct Boot: funciona mesmo antes de alguém desbloquear o aparelho |
 | Fila offline | Mensagens do Telegram que não saíram são reenviadas quando a internet volta; SMS que falharam são reenviados automaticamente |
-| Controle da tela | Print da tela com botões (voltar, home, rolar…), toques, gestos, digitação, abrir apps (Shizuku ou root) |
+| Controle da tela | Print com botões, toques, gestos, digitação, abrir apps (Shizuku/root) ou cliques por texto e leitura da tela (acessibilidade) |
+| Autodefesa | Serviço de acessibilidade volta à tela inicial quando tentam desinstalar o app ou desativar o admin (só no modo furto) |
+| Bloqueio em sobreposição | Cobre a tela com um aviso em cima de todos os apps, que o ladrão não fecha (comando overlay/destravar) |
 | Galeria | Lista e envia fotos e vídeos do aparelho pelo bot |
 | Câmera | Foto frontal ou traseira, com ou sem flash |
 | Microfone | Grava áudio por N segundos e envia ao Telegram |
@@ -53,13 +55,17 @@ dados on|off        (só com root)
 lanterna on|off
 apagar <PIN>        apaga TODO o aparelho (irreversível)
 
-# Controle da tela – Shizuku ou root
+# Controle da tela – Shizuku/root, ou acessibilidade
 tela [grade]        print da tela (com "grade" mostra as coordenadas)
 toque X Y           toca na tela
 deslizar X1 Y1 X2 Y2 [ms]
 rolar cima|baixo
+clicar <texto>      clica no botão/elemento com esse texto (acessibilidade)
+lertela             lê o texto da tela atual (acessibilidade)
 digitar <texto>
 tecla home|voltar|recentes|power|acordar|enter|apagar|volume+|volume-
+overlay [texto]     cobre a tela com um aviso em cima de tudo
+destravar           remove a sobreposição
 abrir <pacote>      abre um app (veja os nomes com "apps")
 apps                lista os apps instalados
 sh <comando>        executa no shell (root > Shizuku > sem privilégio)
@@ -107,6 +113,29 @@ disponível:
 depuração sem fio). Por isso ele é ótimo para a **configuração** – o que ele faz nela é permanente – e um
 bônus durante o uso, mas a defesa principal continua sendo o Device Owner. Dica: no app Shizuku, ative
 "Iniciar na inicialização" (Android 13+, só funciona se o aparelho conectar a um Wi-Fi conhecido).
+
+### Acessibilidade (controle da tela sem Shizuku/root)
+
+O serviço de acessibilidade é a forma de controlar a interface **sem Shizuku nem root**, usando só uma
+permissão concedida na tela (e que **continua ligada após reiniciar**). Com ele:
+
+- `toque`, `deslizar`, `rolar` funcionam por gesto de software;
+- `clicar <texto>` acha e clica no botão com aquele texto (ex.: `clicar Pagar`);
+- `lertela` manda ao Telegram o texto da tela atual, inclusive de telas que saem pretas no print;
+- `digitar` escreve no campo que estiver focado;
+- **autodefesa** (só no modo furto): se abrirem as Configurações para desativar o administrador ou a tela
+  para desinstalar o app, o serviço volta para a tela inicial automaticamente.
+
+Conceda em **Configurações → Acessibilidade → Loc My Phone** (botão na seção Permissões) ou pelo botão
+"Conceder todas as permissões via Shizuku". O controle da tela tenta primeiro Shizuku/root (que também
+tiram print real) e, se não houver, usa a acessibilidade.
+
+### Bloqueio em sobreposição
+
+`overlay [texto]` cobre a tela com um aviso em tela cheia, por cima de qualquer app, que o ladrão não
+consegue fechar (engole o botão Voltar). `destravar` remove. Usa a permissão de **sobreposição**
+(`SYSTEM_ALERT_WINDOW`), então funciona mesmo sem Device Owner, e volta sozinho se o aparelho reiniciar
+enquanto travado. Por escolha de projeto, ele sobe só por comando, não automaticamente no furto.
 
 Limites que nenhum app resolve: desligar o aparelho pelo botão, tirar a bateria, reset pelo modo recovery
 (contra isso, mantenha uma conta Google no aparelho – a proteção FRP impede o uso depois do reset) e

@@ -27,7 +27,11 @@ class NotifListener : NotificationListenerService() {
             if (title.isNotEmpty()) append("\n").append(title)
             if (text.isNotEmpty()) append("\n").append(text)
         }.take(1000)
-        GuardService.start(this, GuardService.ACTION_NOTIFY) { it.putExtra(GuardService.EXTRA_TEXT, msg) }
+        GuardService.start(this, GuardService.ACTION_NOTIFY) {
+            it.putExtra(GuardService.EXTRA_TEXT, msg)
+            it.putExtra(GuardService.EXTRA_PKG, sbn.packageName)
+            it.putExtra(GuardService.EXTRA_LABEL, app)
+        }
     }
 
     private fun appLabel(pkg: String): String = runCatching {

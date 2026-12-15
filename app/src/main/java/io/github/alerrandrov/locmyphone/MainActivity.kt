@@ -370,7 +370,12 @@ class MainActivity : ComponentActivity() {
     private fun NotificationsCard() = SectionCard("Notificações", Icons.Filled.Notifications) {
         SwitchRow("Espelhar as notificações do aparelho no Telegram", fwdNotif) { fwdNotif = it }
         Text(
-            "Exige conceder “acesso a notificações” (botão abaixo ou via Shizuku).",
+            "Exige conceder “acesso a notificações” (botão abaixo ou via Shizuku). Para separar por app, " +
+                "adicione o bot como admin de um supergrupo com tópicos e envie /grupo lá; depois, dentro de " +
+                "cada tópico, /topico <app>." +
+                (prefs.notifGroup.takeIf { it.isNotBlank() }?.let { g ->
+                    " Grupo atual: $g (${prefs.notifTopics.size} apps com tópico)."
+                } ?: ""),
             style = MaterialTheme.typography.bodySmall,
         )
         SaveButton()

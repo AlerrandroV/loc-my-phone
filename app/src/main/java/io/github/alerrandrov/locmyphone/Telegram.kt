@@ -71,22 +71,31 @@ object Telegram {
             readTimeoutMs = (timeoutSec + 15) * 1000,
         ).getJSONArray("result")
 
-    fun sendMessage(token: String, chatId: String, text: String, markup: String? = null) {
+    /** [thread] = ID do tópico (message_thread_id) num supergrupo com tópicos. */
+    fun sendMessage(token: String, chatId: String, text: String, markup: String? = null, thread: Long? = null) {
         // Limite do Telegram: 4096 caracteres por mensagem. O teclado vai na última parte.
         val chunks = text.chunked(4000)
         chunks.forEachIndexed { i, chunk ->
             val params = mutableMapOf("chat_id" to chatId, "text" to chunk)
+            if (thread != null) params["message_thread_id"] = thread.toString()
             if (markup != null && i == chunks.lastIndex) params["reply_markup"] = markup
             call(token, "sendMessage", params)
         }
     }
 
-    fun sendLocation(token: String, chatId: String, lat: Double, lon: Double) {
-        call(
-            token, "sendLocation",
-            mapOf("chat_id" to chatId, "latitude" to lat.toString(), "longitude" to lon.toString()),
-        )
+    fun sendLocation(token: String, chatId: String, lat: Double, lon: Double, thread: Long? = null) {
+        val params = mutableMapOf("chat_id" to chatId, "latitude" to lat.toString(), "longitude" to lon.toString())
+        if (thread != null) params["message_thread_id"] = thread.toString()
+        call(token, "sendLocation", params)
     }
+
+    /**
+     * Cria um tópico num supergrupo com tópicos ativados. O bot precisa ser administrador
+     * com a permissão "Gerenciar tópicos". Retorna o message_thread_id.
+     */
+    fun createForumTopic(token: String, chatId: String, name: String): Long =
+        call(token, "createForumTopic", mapOf("chat_id" to chatId, "name" to name.take(128)))
+            .getJSONObject("result").getLong("message_thread_id")
 
     fun answerCallback(token: String, id: String, text: String = "") {
         call(token, "answerCallbackQuery", mapOf("callback_query_id" to id, "text" to text))
@@ -104,6 +113,7 @@ object Telegram {
 
     fun sendPhoto(
         token: String, chatId: String, bytes: ByteArray, name: String, caption: String, markup: String? = null,
+        thread: Long? = null,
     ) {
         val boundary = "----locmyphone${System.currentTimeMillis()}"
         val conn = open(token, "sendPhoto", 60_000)
@@ -116,6 +126,7 @@ object Telegram {
                 out.writeBytes("\r\n")
             }
             field("chat_id", chatId)
+            if (thread != null) field("message_thread_id", thread.toString())
             field("caption", caption.take(1000))
             if (markup != null) field("reply_markup", markup)
             out.writeBytes("--$boundary\r\n")

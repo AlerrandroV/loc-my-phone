@@ -263,6 +263,24 @@ build de release usa **R8** (minify + shrink), então o APK fica em ~2,3 MB mesm
 
 Build local: `./gradlew assembleRelease` (precisa do Android SDK).
 
+
+#### Notificações organizadas em supergrupo (um tópico por app)
+
+Para não misturar as notificações com os comandos no chat dos administradores:
+
+1. Crie um grupo no Telegram, ative os **Tópicos** (Editar grupo → Tópicos) e adicione o bot como
+   **administrador** (com "Gerenciar tópicos", se quiser a criação automática).
+2. No grupo, envie `/grupo`. A partir daí as notificações vão para lá.
+3. Crie um tópico por app (ou para um grupo de apps) e, **dentro do tópico**, envie
+   `/topico whatsapp` – aceita o nome do app ou o pacote, e vários separados por vírgula
+   (`/topico com.whatsapp, com.whatsapp.w4b`). De fora do tópico: `topico <ID do tópico> <app>`.
+4. Opcional: `/topico auto on` – o bot cria sozinho um tópico com o nome de cada app novo.
+
+Apps sem tópico próprio vão para o tópico **Geral** (ou o definido com `/topico padrao` dentro de um
+tópico). `/topicos` lista tudo; `topico del <app>` desfaz; `grupo off` volta a mandar para os admins.
+Só os administradores (cujo ID de usuário está na lista de chat IDs) podem dar comandos no grupo; os
+demais membros veem as notificações, mas são ignorados pelo bot.
+
 ## Segurança
 
 - O bot só executa comandos dos chat IDs de administrador; os demais são ignorados (os admins são avisados).

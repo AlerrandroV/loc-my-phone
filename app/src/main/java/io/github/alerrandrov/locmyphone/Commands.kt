@@ -32,6 +32,15 @@ class Commands(private val svc: GuardService) {
             remover – remove já os apps sensíveis configurados
             apagar <PIN> – APAGA O APARELHO (irreversível)
 
+            📂 Notificações em supergrupo (um tópico por app)
+            grupo – (enviado no grupo) passa a mandar as notificações para ele
+            grupo off – notificações voltam para o chat dos admins
+            topico <app> [, app2] – (dentro do tópico) manda as notificações do app para ele
+            topico <ID do tópico> <app> – o mesmo, de fora do tópico
+            topico padrao – apps sem tópico caem neste tópico
+            topico auto on|off – o bot cria sozinho um tópico para cada app
+            topico del <app> · topicos – remove / lista
+
             👥 Administradores
             admins – lista quem controla o aparelho
             admin add tg <chat ID> – autoriza outro chat do Telegram
@@ -84,6 +93,9 @@ class Commands(private val svc: GuardService) {
             "furto" to "Ativar modo furto",
             "normal" to "Desativar modo furto",
             "admins" to "Ver/adicionar/remover administradores",
+            "grupo" to "Usar este grupo para as notificações",
+            "topico" to "Mandar as notificações de um app para este tópico",
+            "topicos" to "Listar os tópicos de notificação",
             "ajuda" to "Lista de comandos",
         )
 
@@ -219,7 +231,7 @@ class Commands(private val svc: GuardService) {
                 val (file, err) = Recorder.record(svc, sec)
                 if (file == null) return r.text("Falhou: $err")
                 // m4a/AAC → sendAudio (sendVoice exigiria OGG/Opus). Toca no próprio chat.
-                val ok = svc.tgFile(file, "sendAudio", "audio", "audio_${sec}s.m4a", "audio/mp4", "🎙 Áudio de $sec s", to = r.tgChat)
+                val ok = svc.tgFile(file, "sendAudio", "audio", "audio_${sec}s.m4a", "audio/mp4", "🎙 Áudio de $sec s", to = r.tgChat, thread = r.tgThread)
                 r.text(if (ok) "🎙 Áudio enviado ao Telegram." else "🎙 Áudio gravado; vai ao Telegram quando houver internet.")
             }
 
@@ -320,6 +332,11 @@ class Commands(private val svc: GuardService) {
 
             "admins", "admin", "administradores", "administrador" -> doAdmin(r, arg)
 
+            "grupo", "group", "supergrupo" -> doGroup(r, argN)
+
+            "topico", "topic", "topicos", "topics" ->
+                if (cmd == "topicos" || cmd == "topics") r.text(topicList()) else doTopic(r, arg)
+
             "apagar", "wipe", "formatar" -> {
                 if (prefs.smsPin.length < 4 || arg != prefs.smsPin) {
                     r.text("⚠️ Para apagar TUDO envie: apagar <PIN do SMS>. Isto é irreversível.")
@@ -401,6 +418,167 @@ class Commands(private val svc: GuardService) {
         others.forEach { svc.tg("👥 Mudança de administradores ($who):\n$result", to = it) }
     }
 
+    // ------------------------------------------------------------ supergrupo e tópicos
+
+    private fun isGroup(chat: String?) = chat != null && chat.startsWith("-")
+
+    private fun doGroup(r: GuardService.Reply, argN: String) {
+        when {
+            argN in setOf("off", "desligar", "remover", "sair", "nao") -> {
+                prefs.notifGroup = ""
+                r.text("📂 Supergrupo desligado: as notificações voltam para o chat dos administradores.")
+            }
+            Prefs.parseChatIds(argN).size == 1 && argN.startsWith("-") -> {
+                prefs.notifGroup = argN
+                r.text("📂 Notificações vão para o grupo $argN.\n" + topicList())
+            }
+            isGroup(r.tgChat) -> {
+                prefs.notifGroup = r.tgChat!!
+                val warn = if (r.tgForum) "" else "\n⚠️ Este grupo não está com os tópicos ativados " +
+                    "(Editar grupo → Tópicos). Sem isso tudo cai no mesmo chat."
+                r.text("📂 Este grupo passa a receber as notificações.$warn\n\n" +
+                    "Agora crie um tópico para cada app e, dentro dele, envie: /topico <app> (ex.: /topico whatsapp). " +
+                    "Ou ligue a criação automática: /topico auto on" +
+                    if (prefs.forwardNotifications) "" else "\n\nObs.: o espelho está desligado. Ligue com /notificacoes on")
+            }
+            else -> r.text(
+                "📂 Supergrupo: " + prefs.notifGroup.ifBlank { "nenhum (notificações vão para os admins)" } +
+                    "\nPara configurar: adicione o bot a um supergrupo com tópicos, como administrador, e envie /grupo lá dentro.",
+            )
+        }
+    }
+
+    private fun appLabel(pkg: String): String = runCatching {
+        val pm = svc.packageManager
+        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+    }.getOrDefault(pkg)
+
+    /**
+     * Converte o texto em pacotes. Itens separados por vírgula; cada item é um pacote
+     * (tem ".") ou o nome do app (ex.: "whatsapp", "mercado pago").
+     * Retorna (pacotes, erros).
+     */
+    private fun resolveApps(text: String): Pair<List<String>, List<String>> {
+        val pkgs = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+        val installed by lazy {
+            runCatching { svc.packageManager.getInstalledApplications(0) }.getOrDefault(emptyList())
+                .map { it.packageName to normalize(svc.packageManager.getApplicationLabel(it).toString()) }
+        }
+        for (piece in text.split(',').map { it.trim() }.filter { it.isNotEmpty() }) {
+            val words = piece.split(Regex("\\s+"))
+            if (words.all { it.contains('.') }) {
+                words.forEach { if (RemoteScreen.isSafePackage(it)) pkgs += it else errors += "pacote inválido: $it" }
+                continue
+            }
+            val q = normalize(piece)
+            val exact = installed.filter { it.second == q }
+            val found = exact.ifEmpty { installed.filter { it.second.contains(q) } }
+            when {
+                found.size == 1 -> pkgs += found[0].first
+                found.isEmpty() -> errors += "nenhum app com o nome \"$piece\""
+                else -> errors += "\"$piece\" é ambíguo: " +
+                    found.take(6).joinToString(", ") { it.first } + " – use o nome do pacote"
+            }
+        }
+        return pkgs.distinct() to errors
+    }
+
+    private fun topicList(): String {
+        val group = prefs.notifGroup
+        val topics = prefs.notifTopics
+        return buildString {
+            append("📂 Supergrupo: ").append(group.ifBlank { "nenhum (notificações vão para os admins)" })
+            append("\nEspelho de notificações: ").append(if (prefs.forwardNotifications) "ligado" else "desligado")
+            append("\nTópico padrão: ").append(prefs.notifDefaultTopic.takeIf { it > 0 }?.toString() ?: "Geral")
+            append("\nCriação automática de tópicos: ").append(if (prefs.notifAutoTopic) "ligada" else "desligada")
+            if (topics.isEmpty()) append("\n\nNenhum app com tópico próprio.")
+            else {
+                append("\n\nApps → tópico:")
+                topics.entries.sortedBy { it.value }.forEach { (pkg, t) ->
+                    append("\n• ").append(appLabel(pkg)).append(" (").append(pkg).append(") → ").append(t)
+                }
+            }
+        }
+    }
+
+    private val TOPIC_USAGE = "Uso (dentro do tópico do grupo):\n/topico <app> [, outro app]\n" +
+        "De fora: topico <ID do tópico> <app>\ntopico padrao [ID] · topico auto on|off\n" +
+        "topico del <app> · topico limpar · topicos"
+
+    private fun doTopic(r: GuardService.Reply, arg: String) {
+        val first = arg.substringBefore(' ').let { normalize(it) }
+        val rest = arg.substringAfter(' ', "").trim()
+        if (arg.isBlank() || first in setOf("lista", "listar", "ver")) return r.text(topicList() + "\n\n" + TOPIC_USAGE)
+
+        // Comando enviado num grupo diferente do configurado: avisa em vez de misturar.
+        if (isGroup(r.tgChat)) {
+            if (prefs.notifGroup.isBlank()) prefs.notifGroup = r.tgChat!!
+            else if (prefs.notifGroup != r.tgChat) {
+                return r.text("⚠️ As notificações estão configuradas para outro grupo (${prefs.notifGroup}). " +
+                    "Envie /grupo aqui para usar este.")
+            }
+        }
+
+        when (first) {
+            "auto", "automatico" -> {
+                val on = when (normalize(rest)) {
+                    "on", "ligar", "liga", "1", "sim" -> true
+                    "off", "desligar", "desliga", "0", "nao" -> false
+                    else -> return r.text("Uso: topico auto on|off")
+                }
+                if (on && prefs.notifGroup.isBlank()) return r.text("Configure o grupo antes: envie /grupo dentro dele.")
+                prefs.notifAutoTopic = on
+                return r.text(
+                    if (on) "📂 Criação automática ligada: cada app novo ganha um tópico com o nome dele. " +
+                        "O bot precisa ser admin do grupo com a permissão \"Gerenciar tópicos\"."
+                    else "📂 Criação automática desligada: apps sem tópico vão para o tópico padrão.",
+                )
+            }
+            "padrao", "geral", "default" -> {
+                val id = rest.toLongOrNull() ?: r.tgThread ?: 0L
+                prefs.notifDefaultTopic = id
+                return r.text("📂 Apps sem tópico próprio vão para " + if (id > 0) "o tópico $id." else "o tópico Geral.")
+            }
+            "del", "remover", "rm", "tirar", "excluir" -> {
+                val (pkgs, errors) = resolveApps(rest)
+                if (pkgs.isEmpty() && errors.isEmpty()) return r.text("Uso: topico del <app>")
+                val removed = pkgs.filter { prefs.removeTopic(it) }
+                val notMapped = pkgs - removed.toSet()
+                return r.text(buildString {
+                    if (removed.isNotEmpty()) append("🗑 Sem tópico próprio agora: ").append(removed.joinToString(", ") { appLabel(it) })
+                    if (notMapped.isNotEmpty()) append("\nNão tinham tópico: ").append(notMapped.joinToString(", "))
+                    errors.forEach { append("\n⚠️ ").append(it) }
+                }.trim())
+            }
+            "limpar", "clear", "zerar" -> {
+                prefs.clearTopics()
+                return r.text("📂 Todos os vínculos de app → tópico foram removidos.")
+            }
+        }
+
+        // topico [ID] <apps>
+        val explicit = first.toLongOrNull()
+        val thread = explicit ?: r.tgThread
+        val appsText = if (explicit != null) rest else arg
+        if (thread == null || thread <= 0) {
+            return r.text("Envie o comando dentro do tópico do grupo, ou informe o ID: topico <ID do tópico> <app>.\n" +
+                "(O ID aparece no link de uma mensagem do tópico: t.me/c/<grupo>/<ID do tópico>/<msg>)")
+        }
+        if (prefs.notifGroup.isBlank()) return r.text("Configure o grupo antes: envie /grupo dentro dele.")
+        val (pkgs, errors) = resolveApps(appsText)
+        if (pkgs.isEmpty()) {
+            return r.text((errors.joinToString("\n") { "⚠️ $it" } + "\n\n" + TOPIC_USAGE).trim())
+        }
+        pkgs.forEach { prefs.setTopic(it, thread) }
+        r.text(buildString {
+            append("📂 Notificações de ").append(pkgs.joinToString(", ") { "${appLabel(it)} ($it)" })
+            append(" vão para o tópico ").append(thread).append(".")
+            errors.forEach { append("\n⚠️ ").append(it) }
+            if (!prefs.forwardNotifications) append("\nObs.: o espelho está desligado. Ligue com /notificacoes on")
+        })
+    }
+
     /** Limite de upload de bot do Telegram. */
     private val TG_MAX = 50L * 1024 * 1024
 
@@ -419,9 +597,9 @@ class Commands(private val svc: GuardService) {
         val file = Gallery.copyToTemp(svc, item) ?: return r.text("Falhou ao ler o arquivo.")
         val caption = "${if (item.video) "🎬" else "📷"} ${item.name} · ${Gallery.humanSize(item.size)}"
         val ok = if (item.video) {
-            svc.tgFile(file, "sendVideo", "video", item.name, "video/mp4", caption, to = r.tgChat)
+            svc.tgFile(file, "sendVideo", "video", item.name, "video/mp4", caption, to = r.tgChat, thread = r.tgThread)
         } else {
-            svc.tgFile(file, "sendPhoto", "photo", item.name, "image/jpeg", caption, to = r.tgChat)
+            svc.tgFile(file, "sendPhoto", "photo", item.name, "image/jpeg", caption, to = r.tgChat, thread = r.tgThread)
         }
         r.text(if (ok) "Enviado ao Telegram: ${item.name}" else "Vai ao Telegram quando houver internet: ${item.name}")
     }

@@ -140,6 +140,40 @@ class Prefs(ctx: Context) {
     val wipeAppList: List<String>
         get() = wipeApps.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
+    // Supergrupo de notificações (um tópico por app)
+    /** Chat ID do supergrupo que recebe as notificações; vazio = vão para os administradores. */
+    var notifGroup: String get() = str("notif_group"); set(v) { putStr("notif_group", v.trim()) }
+    /** Tópico para apps sem tópico próprio (0 = tópico "Geral"). */
+    var notifDefaultTopic: Long get() = long("notif_topic_def", 0L); set(v) { putLong("notif_topic_def", v) }
+    /** Cria sozinho um tópico para cada app novo (o bot precisa poder gerenciar tópicos). */
+    var notifAutoTopic: Boolean get() = bool("notif_auto_topic", false); set(v) { putBool("notif_auto_topic", v) }
+    private var notifTopicsJson: String get() = str("notif_topics"); set(v) { putStr("notif_topics", v) }
+
+    /** Pacote → ID do tópico. */
+    val notifTopics: Map<String, Long>
+        get() = runCatching {
+            val o = org.json.JSONObject(notifTopicsJson.ifBlank { "{}" })
+            o.keys().asSequence().associateWith { o.getLong(it) }
+        }.getOrDefault(emptyMap())
+
+    @Synchronized
+    fun setTopic(pkg: String, thread: Long) {
+        val o = org.json.JSONObject(notifTopics as Map<*, *>)
+        o.put(pkg, thread)
+        notifTopicsJson = o.toString()
+    }
+
+    @Synchronized
+    fun removeTopic(pkg: String): Boolean {
+        val m = notifTopics
+        if (pkg !in m) return false
+        notifTopicsJson = org.json.JSONObject((m - pkg) as Map<*, *>).toString()
+        return true
+    }
+
+    @Synchronized
+    fun clearTopics() { notifTopicsJson = "" }
+
     var lockOverlay: Boolean get() = bool("lock_overlay", false); set(v) { putBool("lock_overlay", v) }
     var lockMessage: String get() = str("lock_msg"); set(v) { putStr("lock_msg", v) }
 

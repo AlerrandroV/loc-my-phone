@@ -24,9 +24,88 @@ class Prefs(ctx: Context) {
 
     // Canais
     var botToken: String get() = str("bot_token"); set(v) { putStr("bot_token", v.trim()) }
-    var chatId: String get() = str("chat_id"); set(v) { putStr("chat_id", v.trim()) }
+    /**
+     * Chat IDs de administradores do Telegram, separados por vírgula (a mesma chave de
+     * quando só havia um, então configurações antigas continuam valendo).
+     */
+    var chatId: String
+        get() = str("chat_id")
+        set(v) { putStr("chat_id", parseChatIds(v).joinToString(", ")) }
     var smsPin: String get() = str("sms_pin"); set(v) { putStr("sms_pin", v.trim()) }
-    var trustedNumber: String get() = str("trusted"); set(v) { putStr("trusted", v.trim()) }
+    /** Números de administradores (recebem os alertas por SMS), separados por vírgula. */
+    var trustedNumber: String
+        get() = str("trusted")
+        set(v) { putStr("trusted", parsePhones(v).joinToString(", ")) }
+
+    val chatIds: List<String> get() = parseChatIds(chatId)
+    val trustedNumbers: List<String> get() = parsePhones(trustedNumber)
+    /** Primeiro número da lista (exibido como contato do dono na tela). */
+    val primaryNumber: String get() = trustedNumbers.firstOrNull() ?: ""
+
+    fun isAdminChat(chat: String) = chat in chatIds
+    fun isAdminNumber(number: String) = trustedNumbers.any { samePhone(it, number) }
+
+    /** Retorna false se já estava na lista. */
+    fun addChatId(id: String): Boolean {
+        if (id in chatIds) return false
+        chatId = (chatIds + id).joinToString(",")
+        return true
+    }
+
+    fun removeChatId(id: String): Boolean {
+        if (id !in chatIds) return false
+        chatId = chatIds.filter { it != id }.joinToString(",")
+        return true
+    }
+
+    fun addNumber(n: String): Boolean {
+        val clean = cleanPhone(n)
+        if (clean.isEmpty() || isAdminNumber(clean)) return false
+        trustedNumber = (trustedNumbers + clean).joinToString(",")
+        return true
+    }
+
+    fun removeNumber(n: String): Boolean {
+        val list = trustedNumbers
+        val left = list.filterNot { samePhone(it, n) }
+        if (left.size == list.size) return false
+        trustedNumber = left.joinToString(",")
+        return true
+    }
+
+    companion object {
+        private val CHAT_ID = Regex("-?\\d{1,20}")
+
+        fun parseChatIds(s: String): List<String> =
+            s.split(Regex("[,;\\s]+")).map { it.trim() }.filter { CHAT_ID.matches(it) }.distinct()
+
+        /** Mantém só dígitos e o "+" inicial: "+55 (11) 99999-0000" → "+5511999990000". */
+        fun cleanPhone(s: String): String {
+            val t = s.trim()
+            val digits = t.filter { it.isDigit() }
+            return if (digits.isEmpty()) "" else if (t.startsWith("+")) "+$digits" else digits
+        }
+
+        fun parsePhones(s: String): List<String> {
+            val out = mutableListOf<String>()
+            s.split(Regex("[,;\\n]+")).map { cleanPhone(it) }.filter { it.length >= 3 }.forEach { n ->
+                if (out.none { samePhone(it, n) }) out += n
+            }
+            return out
+        }
+
+        /**
+         * Compara números ignorando formatação e prefixos (+55, 0, operadora): o mesmo
+         * celular chega como "+5511999990000" ou "11999990000" conforme a operadora.
+         */
+        fun samePhone(a: String, b: String): Boolean {
+            val da = a.filter { it.isDigit() }
+            val db = b.filter { it.isDigit() }
+            if (da.isEmpty() || db.isEmpty()) return false
+            if (da.length < 8 || db.length < 8) return da == db
+            return da.takeLast(8) == db.takeLast(8)
+        }
+    }
 
     // Estado
     var enabled: Boolean get() = bool("enabled", false); set(v) { putBool("enabled", v) }
@@ -64,5 +143,5 @@ class Prefs(ctx: Context) {
     var lockOverlay: Boolean get() = bool("lock_overlay", false); set(v) { putBool("lock_overlay", v) }
     var lockMessage: String get() = str("lock_msg"); set(v) { putStr("lock_msg", v) }
 
-    val telegramReady: Boolean get() = botToken.isNotBlank() && chatId.isNotBlank()
+    val telegramReady: Boolean get() = botToken.isNotBlank() && chatIds.isNotEmpty()
 }

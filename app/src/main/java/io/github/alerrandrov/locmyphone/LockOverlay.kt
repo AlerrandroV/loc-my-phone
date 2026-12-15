@@ -50,7 +50,7 @@ object LockOverlay {
     }
 
     fun defaultMessage(ctx: Context): String {
-        val n = Prefs(ctx).trustedNumber
+        val n = Prefs(ctx).primaryNumber
         return "APARELHO BLOQUEADO\n\nEste celular foi reportado como perdido/furtado." +
             if (n.isNotBlank()) "\n\nContato do dono: $n" else ""
     }

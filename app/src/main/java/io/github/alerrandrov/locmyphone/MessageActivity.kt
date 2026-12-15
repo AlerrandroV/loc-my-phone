@@ -31,7 +31,7 @@ class MessageActivity : Activity() {
             gravity = Gravity.CENTER
         }
         layout.addView(text)
-        val trusted = Prefs(this).trustedNumber
+        val trusted = Prefs(this).primaryNumber
         if (trusted.isNotBlank()) {
             layout.addView(TextView(this).apply {
                 setTextColor(Color.WHITE)

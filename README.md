@@ -15,12 +15,13 @@ de adb sem root.
 
 | Recurso | Como |
 |---|---|
-| Controle remoto pela internet | Bot do Telegram (só o seu chat ID é obedecido) |
+| Controle remoto pela internet | Bot do Telegram (só os chat IDs de administrador são obedecidos) |
+| Vários administradores | Vários chat IDs do Telegram e vários números de SMS; dá para adicionar/remover pelos próprios bots (`admin add tg …`, `admin add sms …`) |
 | Localização sem internet | GPS + resposta por SMS (`<PIN> local`) |
 | Detecta furto | Troca/remoção do chip, N senhas erradas na tela de bloqueio, comando remoto |
 | Modo furto | Bloqueia a tela, força Wi-Fi/GPS, desliga modo avião, trava atalhos rápidos, envia a posição a cada N min (Telegram ou SMS se offline) |
 | Foto do intruso | Câmera frontal após senhas erradas ou por comando |
-| Avisa troca de chip | Telegram + SMS enviado **pelo chip novo** ao seu número de confiança (revela o número do ladrão) |
+| Avisa troca de chip | Telegram + SMS enviado **pelo chip novo** aos números de administrador (revela o número do ladrão) |
 | Sobrevive a reinício | Roda em Direct Boot: funciona mesmo antes de alguém desbloquear o aparelho |
 | Fila offline | Mensagens do Telegram que não saíram são reenviadas quando a internet volta; SMS que falharam são reenviados automaticamente |
 | Controle da tela | Print com botões, toques, gestos, digitação, abrir apps (Shizuku/root) ou cliques por texto e leitura da tela (acessibilidade) |
@@ -54,6 +55,10 @@ wifi on|off
 dados on|off        (só com root)
 lanterna on|off
 apagar <PIN>        apaga TODO o aparelho (irreversível)
+admins              lista os administradores
+admin add tg <id>   autoriza outro chat do Telegram
+admin add sms <nº>  adiciona número que recebe alertas (por SMS, sem número = o remetente)
+admin del tg <id> · admin del sms <nº>   remove
 
 # Controle da tela – Shizuku/root, ou acessibilidade
 tela [grade]        print da tela (com "grade" mostra as coordenadas)
@@ -156,10 +161,19 @@ bloqueada, ninguém consiga ligar o modo avião, e **avisar por SMS** quando est
 2. Cole o token no app, mande qualquer mensagem ao seu bot e toque em **Detectar chat ID**.
 3. **Testar** → o bot deve mandar a lista de comandos.
 
+**Mais administradores:** separe vários chat IDs por vírgula no app, ou faça pelo próprio bot, sem abrir o
+app: a outra pessoa manda qualquer mensagem ao bot; ele não responde a ela, mas avisa os administradores
+com o chat ID dela e um botão **✅ Autorizar como admin** (equivale a `admin add tg <chat ID>`).
+Não é possível remover o último administrador do Telegram. Toda mudança é avisada aos demais admins.
+
 ### SMS
 
-Defina um **PIN** (≥ 4 caracteres, sem espaços) e um **número de confiança** (de alguém da família ou
-seu segundo número). De qualquer celular, envie `PIN local` para o número do aparelho.
+Defina um **PIN** (≥ 4 caracteres, sem espaços) e um ou mais **números de administrador**, separados por
+vírgula (de alguém da família ou seu segundo número). De qualquer celular, envie `PIN local` para o número
+do aparelho. Os números da lista recebem os alertas por SMS (offline, troca de chip, modo furto).
+
+Também dá para gerenciar por SMS: `PIN admin add sms +5511999999999`, `PIN admin del sms +55…`,
+`PIN admin add tg <chat ID>` ou `PIN admins`. `PIN admin add sms` sem número adiciona quem mandou.
 
 ### Shizuku (recomendado para quem não tem root)
 
@@ -251,7 +265,8 @@ Build local: `./gradlew assembleRelease` (precisa do Android SDK).
 
 ## Segurança
 
-- O bot só executa comandos do chat ID configurado; os demais são ignorados.
+- O bot só executa comandos dos chat IDs de administrador; os demais são ignorados (os admins são avisados).
+- Comandos por SMS sempre exigem o PIN, mesmo vindos de um número de administrador (número de remetente pode ser falsificado).
 - Comandos por SMS exigem o PIN; `apagar` exige o PIN de novo.
 - A tela de configurações pede a senha/biometria do aparelho.
 - O token fica no armazenamento privado do app.

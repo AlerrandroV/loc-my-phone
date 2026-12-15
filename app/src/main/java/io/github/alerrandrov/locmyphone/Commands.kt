@@ -32,6 +32,12 @@ class Commands(private val svc: GuardService) {
             remover – remove já os apps sensíveis configurados
             apagar <PIN> – APAGA O APARELHO (irreversível)
 
+            👥 Administradores
+            admins – lista quem controla o aparelho
+            admin add tg <chat ID> – autoriza outro chat do Telegram
+            admin add sms <número> – adiciona número que recebe os alertas por SMS
+            admin del tg <chat ID> · admin del sms <número> – remove
+
             🖼 Galeria e mídia
             galeria – lista as mídias recentes
             galeria <nº> – envia a mídia nº da lista
@@ -56,7 +62,8 @@ class Commands(private val svc: GuardService) {
 
         const val SMS_HELP = "PIN + comando: local, rastrear 10, parar, status, furto, normal, " +
             "alarme 60, silenciar, bloquear, conectar, wifi on, dados on, foto, foto flash, audio 15, " +
-            "galeria, notificacoes on, msg texto, apagar PIN"
+            "galeria, notificacoes on, msg texto, admins, admin add sms NUMERO (sem numero = o seu), " +
+            "admin del sms NUMERO, admin add tg CHATID, apagar PIN"
 
         /** Menu "/" do Telegram. */
         val MENU = listOf(
@@ -76,6 +83,7 @@ class Commands(private val svc: GuardService) {
             "parar" to "Parar rastreamento",
             "furto" to "Ativar modo furto",
             "normal" to "Desativar modo furto",
+            "admins" to "Ver/adicionar/remover administradores",
             "ajuda" to "Lista de comandos",
         )
 
@@ -211,7 +219,7 @@ class Commands(private val svc: GuardService) {
                 val (file, err) = Recorder.record(svc, sec)
                 if (file == null) return r.text("Falhou: $err")
                 // m4a/AAC → sendAudio (sendVoice exigiria OGG/Opus). Toca no próprio chat.
-                val ok = svc.tgFile(file, "sendAudio", "audio", "audio_${sec}s.m4a", "audio/mp4", "🎙 Áudio de $sec s")
+                val ok = svc.tgFile(file, "sendAudio", "audio", "audio_${sec}s.m4a", "audio/mp4", "🎙 Áudio de $sec s", to = r.tgChat)
                 r.text(if (ok) "🎙 Áudio enviado ao Telegram." else "🎙 Áudio gravado; vai ao Telegram quando houver internet.")
             }
 
@@ -310,6 +318,8 @@ class Commands(private val svc: GuardService) {
                 r.text(header + res.text.ifBlank { "(sem saída)" }.take(if (r.isSms) 300 else 3500))
             }
 
+            "admins", "admin", "administradores", "administrador" -> doAdmin(r, arg)
+
             "apagar", "wipe", "formatar" -> {
                 if (prefs.smsPin.length < 4 || arg != prefs.smsPin) {
                     r.text("⚠️ Para apagar TUDO envie: apagar <PIN do SMS>. Isto é irreversível.")
@@ -322,6 +332,73 @@ class Commands(private val svc: GuardService) {
 
             else -> r.text("Comando desconhecido: \"$cmd\". Envie \"ajuda\".")
         }
+    }
+
+    // ------------------------------------------------------------ administradores
+
+    private fun adminList(): String {
+        val chats = prefs.chatIds
+        val nums = prefs.trustedNumbers
+        return "👥 Administradores\n" +
+            "Telegram (${chats.size}): " + chats.joinToString(", ").ifEmpty { "nenhum" } + "\n" +
+            "SMS (${nums.size}): " + nums.joinToString(", ").ifEmpty { "nenhum" } + "\n" +
+            "Comandos por SMS exigem o PIN, de qualquer número; os números da lista recebem os alertas."
+    }
+
+    private val ADMIN_USAGE = "Uso:\nadmins – lista\nadmin add tg <chat ID>\nadmin add sms <número>\n" +
+        "admin del tg <chat ID>\nadmin del sms <número>"
+
+    /**
+     * admin [lista] | admin add|del tg|sms <valor>. Por SMS, "admin add sms" sem número
+     * adiciona o próprio remetente. Toda mudança é avisada a todos os administradores.
+     */
+    private fun doAdmin(r: GuardService.Reply, arg: String) {
+        val words = arg.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val op = words.getOrNull(0)?.let { normalize(it) }
+        if (op == null || op in setOf("lista", "list", "listar", "ver")) return r.text(adminList())
+        val add = when (op) {
+            "add", "adicionar", "add+", "+", "novo", "incluir" -> true
+            "del", "rm", "remover", "remove", "-", "tirar", "excluir" -> false
+            else -> return r.text(ADMIN_USAGE)
+        }
+        val kind = words.getOrNull(1)?.let { normalize(it) }
+        val value = words.drop(2).joinToString(" ").trim()
+        val who = if (r.isSms) "SMS de ${r.tag}" else "chat ${r.tgChat ?: "?"}"
+        val result: String = when (kind) {
+            "tg", "telegram", "chat" -> {
+                val id = Prefs.parseChatIds(value).firstOrNull()
+                    ?: return r.text("Informe o chat ID. Ex.: admin ${if (add) "add" else "del"} tg 123456789")
+                if (add) {
+                    if (!prefs.addChatId(id)) return r.text("O chat $id já é administrador.")
+                    // Boas-vindas ao novo admin (só chega se ele já tiver escrito ao bot).
+                    val ok = svc.tg("✅ Você agora é administrador do Loc My Phone.\n\n" + HELP, MAIN_KB, id)
+                    "✅ Chat $id adicionado como administrador do Telegram." +
+                        if (ok) "" else "\n⚠️ Ainda não consegui escrever a ele: peça para mandar uma mensagem ao bot."
+                } else {
+                    if (id !in prefs.chatIds) return r.text("O chat $id não está na lista.")
+                    if (prefs.chatIds.size <= 1) return r.text("⚠️ Não dá para remover o último administrador do Telegram.")
+                    prefs.removeChatId(id)
+                    "🗑 Chat $id removido dos administradores do Telegram."
+                }
+            }
+            "sms", "numero", "tel", "telefone", "celular" -> {
+                val number = Prefs.cleanPhone(value).ifEmpty { if (r.isSms) r.tag else "" }
+                if (number.length < 3) return r.text("Informe o número. Ex.: admin ${if (add) "add" else "del"} sms +5511999999999")
+                if (add) {
+                    if (!prefs.addNumber(number)) return r.text("O número $number já é administrador.")
+                    "✅ Número $number adicionado: passa a receber os alertas por SMS."
+                } else {
+                    if (!prefs.removeNumber(number)) return r.text("O número $number não está na lista.")
+                    "🗑 Número $number removido dos administradores."
+                }
+            }
+            else -> return r.text(ADMIN_USAGE)
+        }
+        r.text(result + "\n\n" + adminList())
+        // Os outros admins ficam sabendo de qualquer mudança (quem pediu já recebeu acima).
+        if (r.isSms) return // a resposta por SMS já é copiada a todos no Telegram
+        val others = prefs.chatIds.filter { it != r.tgChat }
+        others.forEach { svc.tg("👥 Mudança de administradores ($who):\n$result", to = it) }
     }
 
     /** Limite de upload de bot do Telegram. */
@@ -342,9 +419,9 @@ class Commands(private val svc: GuardService) {
         val file = Gallery.copyToTemp(svc, item) ?: return r.text("Falhou ao ler o arquivo.")
         val caption = "${if (item.video) "🎬" else "📷"} ${item.name} · ${Gallery.humanSize(item.size)}"
         val ok = if (item.video) {
-            svc.tgFile(file, "sendVideo", "video", item.name, "video/mp4", caption)
+            svc.tgFile(file, "sendVideo", "video", item.name, "video/mp4", caption, to = r.tgChat)
         } else {
-            svc.tgFile(file, "sendPhoto", "photo", item.name, "image/jpeg", caption)
+            svc.tgFile(file, "sendPhoto", "photo", item.name, "image/jpeg", caption, to = r.tgChat)
         }
         r.text(if (ok) "Enviado ao Telegram: ${item.name}" else "Vai ao Telegram quando houver internet: ${item.name}")
     }

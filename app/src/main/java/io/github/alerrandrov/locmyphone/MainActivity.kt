@@ -321,11 +321,13 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun TelegramCard() = SectionCard("Telegram (controle pela internet)", Icons.Filled.Send) {
         Text(
-            "Crie um bot no @BotFather, cole o token, mande uma mensagem ao bot e toque em “Detectar chat ID”.",
+            "Crie um bot no @BotFather, cole o token, mande uma mensagem ao bot e toque em “Detectar chat ID”. " +
+                "Para mais de um administrador, separe os chat IDs por vírgula – ou, pelo próprio bot, " +
+                "use “admin add tg <chat ID>”.",
             style = MaterialTheme.typography.bodySmall,
         )
         Field(token, { token = it }, "Token do bot (123456:ABC…)", password = true)
-        Field(chat, { chat = it }, "Seu chat ID")
+        Field(chat, { chat = it }, "Chat IDs dos administradores (separe por vírgula)")
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(onClick = { detectChat() }, modifier = Modifier.weight(1f)) { Text("Detectar chat ID") }
             OutlinedButton(onClick = { testTelegram() }, modifier = Modifier.weight(1f)) { Text("Testar") }
@@ -336,12 +338,13 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun SmsCard() = SectionCard("SMS (funciona sem internet)", Icons.Filled.Sms) {
         Text(
-            "De qualquer celular, envie “<PIN> local” para o seu número e receba a posição por SMS. O número " +
-                "de confiança recebe alertas quando o aparelho está offline e se trocarem o chip.",
+            "De qualquer celular, envie “<PIN> local” para o seu número e receba a posição por SMS. Os números " +
+                "de administrador recebem alertas quando o aparelho está offline e se trocarem o chip. Separe " +
+                "vários por vírgula, ou adicione por SMS/Telegram com “admin add sms <número>”.",
             style = MaterialTheme.typography.bodySmall,
         )
         Field(pin, { pin = it }, "PIN secreto do SMS (mín. 4 caracteres)", password = true)
-        Field(trusted, { trusted = it }, "Número de confiança (+5511999999999)", keyboard = KeyboardType.Phone)
+        Field(trusted, { trusted = it }, "Números de administrador (+5511999999999, +55…)", keyboard = KeyboardType.Phone)
         SaveButton()
     }
 
@@ -665,8 +668,10 @@ class MainActivity : ComponentActivity() {
                     val c = m?.getJSONObject("chat")
                     if (c == null) "Mensagem inválida" else {
                         val id = c.getLong("id").toString()
-                        runOnUiThread { chat = id }
-                        "Chat de ${c.optString("first_name")} detectado: $id"
+                        val list = Prefs.parseChatIds(chat)
+                        runOnUiThread { if (id !in list) chat = (list + id).joinToString(", ") }
+                        "Chat de ${c.optString("first_name")} detectado: $id" +
+                            if (id in list) " (já estava na lista)" else " (adicionado à lista)"
                     }
                 }
             } catch (e: Exception) {
@@ -682,8 +687,16 @@ class MainActivity : ComponentActivity() {
         Thread {
             val msg = try {
                 val me = Telegram.getMe(prefs.botToken)
-                Telegram.sendMessage(prefs.botToken, prefs.chatId, "✅ Loc My Phone conectado.\n\n" + Commands.HELP)
-                "OK! Bot @${me.optString("username")} enviou uma mensagem."
+                if (prefs.chatIds.isEmpty()) throw IllegalStateException("informe ao menos um chat ID")
+                val res = prefs.chatIds.map { id ->
+                    try {
+                        Telegram.sendMessage(prefs.botToken, id, "✅ Loc My Phone conectado.\n\n" + Commands.HELP)
+                        "✅ $id"
+                    } catch (e: Exception) {
+                        "❌ $id: ${e.message}"
+                    }
+                }
+                "Bot @${me.optString("username")}:\n" + res.joinToString("\n")
             } catch (e: Exception) {
                 "Erro: ${e.message}"
             }

@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Loc My Phone – trajeto</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<style>
+  :root { color-scheme: light dark; --bg:#fff; --fg:#1b1b1f; --muted:#6b6b76; --line:#e3e3e8; --accent:#2563eb; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#141418; --fg:#e8e8ee; --muted:#9a9aa6; --line:#2a2a31; --accent:#60a5fa; } }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { display:flex; flex-direction:column; }
+  header { padding:10px 14px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0 0 2px; }
+  #summary { color:var(--muted); font-size:13px; }
+  main { flex:1; display:flex; min-height:0; }
+  #map { flex:1; min-height:300px; }
+  aside { width:320px; overflow:auto; border-left:1px solid var(--line); }
+  @media (max-width: 760px) {
+    main { flex-direction:column; }
+    #map { flex:none; height:62vh; }
+    aside { width:auto; border-left:0; border-top:1px solid var(--line); }
+  }
+  ol { list-style:none; margin:0; padding:0; }
+  li { padding:8px 14px; border-bottom:1px solid var(--line); cursor:pointer; display:flex; gap:10px; align-items:baseline; }
+  li:hover { background:color-mix(in srgb, var(--accent) 8%, transparent); }
+  li .n { color:var(--muted); font-variant-numeric:tabular-nums; min-width:2.2em; text-align:right; }
+  li .t { font-variant-numeric:tabular-nums; }
+  li .d { color:var(--muted); font-size:12px; margin-left:auto; white-space:nowrap; }
+  a { color:var(--accent); }
+  #empty { padding:20px 16px; max-width:640px; }
+  #empty textarea { width:100%; min-height:90px; font:13px ui-monospace, monospace; padding:8px;
+    background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:8px; }
+  #empty button { margin-top:8px; padding:8px 14px; border-radius:8px; border:0; background:var(--accent); color:#fff; font-weight:600; }
+  .gap { color:#d97706; }
+</style>
+</head>
+<body>
+<header>
+  <h1>📍 Loc My Phone – trajeto</h1>
+  <div id="summary">Carregando…</div>
+</header>
+<div id="empty" hidden>
+  <p>Nenhum dado de localização no endereço. Abra esta página pelo botão enviado pelo bot,
+  ou cole o link (ou só o valor de <code>p=</code>) abaixo.</p>
+  <textarea id="paste" placeholder="https://…/?v=1&p=…"></textarea>
+  <button id="go">Mostrar no mapa</button>
+</div>
+<main id="main" hidden>
+  <div id="map"></div>
+  <aside><ol id="list"></ol></aside>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script>
+/*
+ * Formato (gerado pelo app em LocHistory.kt):
+ *   p=<t0>.<lat0>.<lon0>_<dt>.<dlat>.<dlon>_...
+ * Números inteiros em base 36; o 1º ponto é absoluto e os demais são diferenças.
+ * lat/lon = graus × 100000; t = segundos Unix.
+ */
+const SCALE = 100000;
+
+function decode(s) {
+  const pts = [];
+  let prev = null;
+  for (const chunk of s.split("_")) {
+    const f = chunk.split(".");
+    if (f.length !== 3) continue;
+    const a = f.map(x => parseInt(x, 36));
+    if (a.some(Number.isNaN)) break;
+    const p = prev ? [prev[0] + a[0], prev[1] + a[1], prev[2] + a[2]] : a;
+    pts.push(p);
+    prev = p;
+  }
+  return pts.map(([t, la, lo]) => ({ t: t * 1000, lat: la / SCALE, lon: lo / SCALE }));
+}
+
+function dataFromUrl(u) {
+  // Aceita tanto a query string (?p=) quanto o fragmento (#p=).
+  const q = new URLSearchParams(u.search);
+  const h = new URLSearchParams(u.hash.replace(/^#/, ""));
+  return q.get("p") || h.get("p") || "";
+}
+
+function haversine(a, b) {
+  const R = 6371000, r = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * r, dLon = (b.lon - a.lon) * r;
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+
+const fmtDate = new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+const fmtTime = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const km = m => m >= 1000 ? (m / 1000).toFixed(m >= 10000 ? 0 : 1).replace(".", ",") + " km" : Math.round(m) + " m";
+function dur(ms) {
+  const m = Math.round(ms / 60000);
+  if (m < 60) return m + " min";
+  const h = Math.floor(m / 60);
+  return h < 48 ? `${h} h ${m % 60} min` : `${Math.floor(h / 24)} d ${h % 24} h`;
+}
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+// Cor do ponto: azul (mais antigo) → vermelho (mais recente).
+const color = f => `hsl(${Math.round(220 - 220 * f)}, 80%, 48%)`;
+
+function render(pts) {
+  document.getElementById("main").hidden = false;
+  let dist = 0;
+  for (let i = 1; i < pts.length; i++) dist += haversine(pts[i - 1], pts[i]);
+  const first = pts[0], last = pts[pts.length - 1];
+  document.getElementById("summary").textContent =
+    `${pts.length} ponto${pts.length > 1 ? "s" : ""} · ${fmtDate.format(first.t)} → ${fmtDate.format(last.t)}` +
+    (pts.length > 1 ? ` (${dur(last.t - first.t)}) · ${km(dist)} percorridos` : "");
+
+  const map = L.map("map");
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19, attribution: "&copy; OpenStreetMap",
+  }).addTo(map);
+
+  const ll = pts.map(p => [p.lat, p.lon]);
+  if (pts.length > 1) L.polyline(ll, { color: "#2563eb", weight: 4, opacity: .75 }).addTo(map);
+
+  const markers = pts.map((p, i) => {
+    const f = pts.length > 1 ? i / (pts.length - 1) : 1;
+    const isEnd = i === pts.length - 1, isStart = i === 0;
+    const m = L.circleMarker([p.lat, p.lon], {
+      radius: isEnd || isStart ? 9 : 5, color: "#fff", weight: 2,
+      fillColor: isStart ? "#16a34a" : isEnd ? "#dc2626" : color(f), fillOpacity: 1,
+    }).addTo(map);
+    let extra = "";
+    if (i > 0) {
+      const d = haversine(pts[i - 1], p), dt = (p.t - pts[i - 1].t) / 1000;
+      const v = dt > 0 ? d / dt * 3.6 : 0;
+      extra = `<br>+${km(d)} em ${dur(dt * 1000)}${v >= 1 ? ` (~${Math.round(v)} km/h)` : ""}`;
+    }
+    const gm = `https://www.google.com/maps?q=${p.lat},${p.lon}`;
+    m.bindPopup(
+      `<b>${isStart ? "Início" : isEnd ? "Última posição" : "Ponto " + (i + 1)}</b><br>` +
+      `${esc(fmtDate.format(p.t))}:${String(new Date(p.t).getSeconds()).padStart(2, "0")}` +
+      `<br>${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}${extra}` +
+      `<br><a href="${gm}" target="_blank" rel="noopener">Abrir no Google Maps</a>`
+    );
+    return m;
+  });
+
+  if (pts.length === 1) map.setView(ll[0], 16);
+  else map.fitBounds(L.latLngBounds(ll), { padding: [30, 30] });
+  markers[markers.length - 1].openPopup();
+
+  // Lista do mais recente para o mais antigo.
+  const list = document.getElementById("list");
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const p = pts[i];
+    const li = document.createElement("li");
+    let d = "";
+    if (i > 0) {
+      const gap = p.t - pts[i - 1].t;
+      d = `+${km(haversine(pts[i - 1], p))}` + (gap > 3 * 3600e3 ? ` <span class="gap">· ${dur(gap)} depois</span>` : "");
+    }
+    li.innerHTML = `<span class="n">${i + 1}</span><span class="t">${esc(fmtDate.format(p.t))}</span><span class="d">${d}</span>`;
+    li.onclick = () => { map.setView([p.lat, p.lon], Math.max(map.getZoom(), 16)); markers[i].openPopup(); };
+    list.appendChild(li);
+  }
+}
+
+function start() {
+  const raw = dataFromUrl(location);
+  const pts = raw ? decode(raw) : [];
+  if (pts.length) return render(pts);
+  document.getElementById("summary").textContent = raw ? "Dados inválidos no endereço." : "Sem dados.";
+  document.getElementById("empty").hidden = false;
+  document.getElementById("go").onclick = () => {
+    const v = document.getElementById("paste").value.trim();
+    let p = v;
+    try { p = dataFromUrl(new URL(v)) || v; } catch (e) { p = v.replace(/^.*[?&#]p=/, ""); }
+    if (decode(p).length) location.search = "?v=1&p=" + p;
+    else alert("Não reconheci os dados.");
+  };
+}
+start();
+</script>
+</body>
+</html>

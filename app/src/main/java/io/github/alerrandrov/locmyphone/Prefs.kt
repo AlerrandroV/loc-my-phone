@@ -74,6 +74,7 @@ class Prefs(ctx: Context) {
     }
 
     companion object {
+        const val DEFAULT_MAP_URL = "https://alerrandrov.github.io/loc-my-phone/"
         private val CHAT_ID = Regex("-?\\d{1,20}")
 
         fun parseChatIds(s: String): List<String> =
@@ -173,6 +174,15 @@ class Prefs(ctx: Context) {
 
     @Synchronized
     fun clearTopics() { notifTopicsJson = "" }
+
+    // Histórico de localização offline (ver LocHistory)
+    var locHistory: String get() = str("loc_hist"); set(v) { putStr("loc_hist", v) }
+    /** Horário (s) do último ponto já enviado ao Telegram como trajeto. */
+    var locHistoryReportedTo: Long get() = long("loc_hist_sent", 0L); set(v) { putLong("loc_hist_sent", v) }
+    /** Endereço da página do mapa (GitHub Pages). */
+    var mapPageUrl: String
+        get() = str("map_url").ifBlank { DEFAULT_MAP_URL }
+        set(v) { putStr("map_url", v.trim()) }
 
     var lockOverlay: Boolean get() = bool("lock_overlay", false); set(v) { putBool("lock_overlay", v) }
     var lockMessage: String get() = str("lock_msg"); set(v) { putStr("lock_msg", v) }

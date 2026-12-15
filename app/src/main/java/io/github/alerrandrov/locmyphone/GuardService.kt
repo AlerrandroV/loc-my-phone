@@ -525,6 +525,30 @@ class GuardService : Service() {
         }
     }
 
+    // ---------------------------------------------------------------- histórico de localização
+
+    /** Manda o trajeto gravado offline que ainda não foi enviado (quando a internet volta). */
+    @Synchronized
+    fun sendPendingTrail() {
+        val pts = LocHistory.unreported(this)
+        if (pts.isEmpty()) return
+        if (sendTrail(pts, "🗺 Trajeto gravado enquanto o aparelho estava sem internet", null)) {
+            LocHistory.markReported(this, pts)
+        }
+    }
+
+    /** Mensagem com botão(ões) que abrem a página do mapa com os pontos na query string. */
+    fun sendTrail(pts: List<LocHistory.Point>, title: String, to: String?, thread: Long? = null): Boolean {
+        val links = LocHistory.links(prefs.mapPageUrl, pts)
+        if (links.isEmpty()) return false
+        val shown = links.takeLast(8) // no máximo 8 botões; os mais recentes
+        val buttons = shown.mapIndexed { i, url ->
+            (if (shown.size == 1) "🗺 Abrir trajeto no mapa" else "🗺 Trajeto parte ${i + 1}/${shown.size}") to url
+        }
+        val extra = if (links.size > shown.size) "\n(só as partes mais recentes; ${links.size - shown.size} mais antigas omitidas)" else ""
+        return tg("$title\n${LocHistory.describe(pts)}$extra", Telegram.urlKeyboard(buttons), to, thread)
+    }
+
     // ---------------------------------------------------------------- modo furto e rastreamento
 
     fun enterStolen(reason: String) {
@@ -592,11 +616,17 @@ class GuardService : Service() {
                 val online = Device.online(this)
                 val header = if (prefs.stolen) "🚨 Modo furto" else "⏱ Rastreamento"
                 if (online) {
+                    sendPendingTrail()
                     if (loc != null) tgLocation(loc)
-                    tg("$header\n" + Locator.describe(loc, sms = false) +
+                    val sent = tg("$header\n" + Locator.describe(loc, sms = false) +
                         "\n🔋 ${Device.battery(this)} | 🌐 ${Device.networkName(this)}")
+                    // Rede "conectada" mas sem tráfego de verdade (ex.: dados ligados sem crédito):
+                    // a mensagem ficou na fila, então a posição também vai para o histórico.
+                    if (!sent && loc != null) LocHistory.add(this, loc)
                 } else {
-                    // Offline: manda por SMS (com intervalo mínimo para não gastar crédito).
+                    // Offline: guarda no histórico (vira um trajeto no mapa quando a internet voltar)
+                    if (loc != null) LocHistory.add(this, loc)
+                    // e manda por SMS (com intervalo mínimo para não gastar crédito).
                     val to = buildSet {
                         if (prefs.stolen) addAll(prefs.trustedNumbers)
                         if (prefs.trackIntervalMin > 0 && prefs.trackSmsTo.isNotBlank()) add(prefs.trackSmsTo)
@@ -713,6 +743,7 @@ class GuardService : Service() {
                 pool.execute {
                     Thread.sleep(3_000)
                     flushOutbox()
+                    if (Device.online(this@GuardService)) sendPendingTrail()
                     if (prefs.stolen) {
                         val loc = Locator.current(this@GuardService, 30_000)
                         if (loc != null) tgLocation(loc)

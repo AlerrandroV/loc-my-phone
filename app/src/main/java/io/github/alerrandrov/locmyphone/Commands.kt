@@ -18,6 +18,8 @@ class Commands(private val svc: GuardService) {
 
             📍 Localização
             local – posição atual (GPS funciona sem internet)
+            historico – trajeto gravado sem internet, num mapa
+            historico limpar · historico url <endereço da página>
             rastrear <min> – envia a posição a cada N min
             parar – para o rastreamento
 
@@ -71,7 +73,7 @@ class Commands(private val svc: GuardService) {
 
         const val SMS_HELP = "PIN + comando: local, rastrear 10, parar, status, furto, normal, " +
             "alarme 60, silenciar, bloquear, conectar, wifi on, dados on, foto, foto flash, audio 15, " +
-            "galeria, notificacoes on, msg texto, admins, admin add sms NUMERO (sem numero = o seu), " +
+            "galeria, historico, notificacoes on, msg texto, admins, admin add sms NUMERO (sem numero = o seu), " +
             "admin del sms NUMERO, admin add tg CHATID, apagar PIN"
 
         /** Menu "/" do Telegram. */
@@ -89,6 +91,7 @@ class Commands(private val svc: GuardService) {
             "bloquear" to "Bloquear a tela",
             "conectar" to "Forçar conexão (avião/Wi-Fi/dados/GPS)",
             "rastrear" to "Rastrear a cada N min",
+            "historico" to "Trajeto gravado sem internet (mapa)",
             "parar" to "Parar rastreamento",
             "furto" to "Ativar modo furto",
             "normal" to "Desativar modo furto",
@@ -166,6 +169,8 @@ class Commands(private val svc: GuardService) {
                         if (r.isSms) " Sem internet, a posicao vem por SMS a cada ${maxOf(min, prefs.smsIntervalMin)} min." else "",
                 )
             }
+
+            "historico", "trajeto", "history", "percurso" -> doHistory(r, arg, argN)
 
             "parar", "stop" -> {
                 svc.setTracking(0, "")
@@ -416,6 +421,36 @@ class Commands(private val svc: GuardService) {
         if (r.isSms) return // a resposta por SMS já é copiada a todos no Telegram
         val others = prefs.chatIds.filter { it != r.tgChat }
         others.forEach { svc.tg("👥 Mudança de administradores ($who):\n$result", to = it) }
+    }
+
+    // ------------------------------------------------------------ histórico de localização
+
+    private fun doHistory(r: GuardService.Reply, arg: String, argN: String) {
+        when {
+            argN in setOf("limpar", "apagar", "zerar", "clear") -> {
+                LocHistory.clear(svc)
+                return r.text("🗺 Histórico de localização apagado.")
+            }
+            argN.startsWith("url") -> {
+                val url = arg.substringAfter(' ', "").trim()
+                if (url.isEmpty()) return r.text("🗺 Página do mapa: ${prefs.mapPageUrl}\nPara trocar: historico url https://…")
+                if (!url.startsWith("https://")) return r.text("O endereço precisa começar com https://")
+                prefs.mapPageUrl = url
+                return r.text("🗺 Página do mapa: ${prefs.mapPageUrl}")
+            }
+        }
+        val pts = LocHistory.points(svc)
+        if (pts.isEmpty()) {
+            return r.text("🗺 Histórico vazio. As posições são gravadas quando o aparelho está sem internet " +
+                "durante o rastreamento ou o modo furto.")
+        }
+        if (r.isSms) {
+            // Link com os pontos mais recentes que cabem num SMS (até 3 partes).
+            val link = LocHistory.latestLink(prefs.mapPageUrl, pts, 400)
+            svc.sendTrail(pts, "🗺 Histórico pedido por SMS de ${r.tag}", null)
+            return r.text(if (link != null) "Trajeto: $link" else "Historico grande demais para SMS; enviado ao Telegram.")
+        }
+        svc.sendTrail(pts, "🗺 Histórico de localização", r.tgChat, r.tgThread)
     }
 
     // ------------------------------------------------------------ supergrupo e tópicos

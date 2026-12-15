@@ -119,6 +119,21 @@ depuração sem fio). Por isso ele é ótimo para a **configuração** – o que
 bônus durante o uso, mas a defesa principal continua sendo o Device Owner. Dica: no app Shizuku, ative
 "Iniciar na inicialização" (Android 13+, só funciona se o aparelho conectar a um Wi-Fi conhecido).
 
+### Histórico de localização offline (trajeto no mapa)
+
+Durante o rastreamento ou o modo furto, quando o aparelho está **sem internet** (inclusive com os dados
+ligados mas sem tráfego, ex.: sem crédito), cada posição é gravada num histórico compacto. Quando a internet
+volta, o bot manda uma mensagem com o botão **🗺 Abrir trajeto no mapa**, que abre a página
+[`docs/index.html`](docs/index.html) com os pontos na query string. `historico` mostra tudo que está
+guardado (por SMS vem um link com os pontos mais recentes); `historico limpar` apaga.
+
+Formato: `?v=1&p=<t0>.<lat0>.<lon0>_<dt>.<dlat>.<dlon>_…` – lat/lon inteiros (graus × 100000, ~1 m),
+horário em segundos; só o 1º ponto é absoluto, os demais são a diferença para o anterior; tudo em base 36.
+Fica em torno de **10 caracteres por ponto**. Links longos são divididos em partes (um botão por parte).
+
+Para publicar a página: **Settings → Pages → Deploy from a branch → `main` / `docs`**. O endereço padrão é
+`https://alerrandrov.github.io/loc-my-phone/`; para usar outro: `historico url https://…`.
+
 ### Acessibilidade (controle da tela sem Shizuku/root)
 
 O serviço de acessibilidade é a forma de controlar a interface **sem Shizuku nem root**, usando só uma

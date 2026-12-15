@@ -42,6 +42,7 @@ class GuardService : Service() {
         const val ACTION_START = "start"
         const val ACTION_EXEC = "exec"
         const val ACTION_TICK = "tick"
+        const val ACTION_HIST = "hist"
         const val ACTION_PHOTO = "photo"
         const val ACTION_INTRUDER = "intruder"
         const val ACTION_ALERT = "alert"
@@ -106,6 +107,7 @@ class GuardService : Service() {
         }
         main.postDelayed({ checkSim() }, 30_000)
         if (prefs.stolen || prefs.trackIntervalMin > 0) scheduleTick(60_000)
+        if (prefs.histIntervalMin > 0) scheduleHist(90_000)
         if (Sms.pendingCount(this) > 0) Sms.scheduleRetry(this)
         LockOverlay.restoreIfNeeded(this)
     }
@@ -126,6 +128,7 @@ class GuardService : Service() {
                 }
             }
             ACTION_TICK -> onTick()
+            ACTION_HIST -> onHist()
             ACTION_PHOTO -> {
                 val path = intent.getStringExtra(EXTRA_PATH)
                 val text = intent.getStringExtra(EXTRA_TEXT)
@@ -546,7 +549,43 @@ class GuardService : Service() {
             (if (shown.size == 1) "🗺 Abrir trajeto no mapa" else "🗺 Trajeto parte ${i + 1}/${shown.size}") to url
         }
         val extra = if (links.size > shown.size) "\n(só as partes mais recentes; ${links.size - shown.size} mais antigas omitidas)" else ""
-        return tg("$title\n${LocHistory.describe(pts)}$extra", Telegram.urlKeyboard(buttons), to, thread)
+        // Atalhos para outros períodos.
+        val ranges = listOf("1h" to "historico 1h", "6h" to "historico 6h", "24h" to "historico 24h", "7d" to "historico 7d")
+        return tg("$title\n${LocHistory.describe(pts)}$extra", Telegram.urlKeyboard(buttons, ranges), to, thread)
+    }
+
+    // Gravação contínua do histórico (independe do rastreamento e do modo furto).
+
+    private fun histIntent() = PendingIntent.getForegroundService(
+        this, 8, Intent(this, GuardService::class.java).setAction(ACTION_HIST),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun scheduleHist(delayMs: Long) {
+        getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
+            AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, histIntent(),
+        )
+    }
+
+    /** [minutes] = 0 desliga a gravação contínua. */
+    fun setHistInterval(minutes: Int) {
+        prefs.histIntervalMin = minutes
+        if (prefs.histIntervalMin > 0) scheduleHist(5_000)
+        else getSystemService(AlarmManager::class.java).cancel(histIntent())
+    }
+
+    private fun onHist() {
+        val min = prefs.histIntervalMin
+        if (min <= 0) return
+        scheduleHist(min * 60_000L)
+        pool.execute {
+            withWakeLock {
+                val loc = Locator.current(this, 25_000) ?: return@withWakeLock
+                val online = Device.online(this)
+                LocHistory.add(this, loc, online)
+                if (online) sendPendingTrail()
+            }
+        }
     }
 
     // ---------------------------------------------------------------- modo furto e rastreamento
@@ -622,7 +661,7 @@ class GuardService : Service() {
                         "\n🔋 ${Device.battery(this)} | 🌐 ${Device.networkName(this)}")
                     // Rede "conectada" mas sem tráfego de verdade (ex.: dados ligados sem crédito):
                     // a mensagem ficou na fila, então a posição também vai para o histórico.
-                    if (!sent && loc != null) LocHistory.add(this, loc)
+                    if (loc != null) LocHistory.add(this, loc, online = sent)
                 } else {
                     // Offline: guarda no histórico (vira um trajeto no mapa quando a internet voltar)
                     if (loc != null) LocHistory.add(this, loc)

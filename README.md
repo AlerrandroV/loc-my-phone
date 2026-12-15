@@ -119,14 +119,21 @@ depuração sem fio). Por isso ele é ótimo para a **configuração** – o que
 bônus durante o uso, mas a defesa principal continua sendo o Device Owner. Dica: no app Shizuku, ative
 "Iniciar na inicialização" (Android 13+, só funciona se o aparelho conectar a um Wi-Fi conhecido).
 
-### Histórico de localização offline (trajeto no mapa)
+### Histórico de localização (trajeto no mapa)
 
-Durante o rastreamento ou o modo furto, quando o aparelho está **sem internet** (inclusive com os dados
-ligados mas sem tráfego, ex.: sem crédito), cada posição é gravada num histórico compacto. Quando a internet
-volta, o bot manda uma mensagem com o botão **🗺 Abrir trajeto no mapa**, que abre a página
-[`docs/index.html`](docs/index.html) com os pontos no fragmento do link (depois do `#`, que o navegador não envia ao servidor:
-a localização não passa pelo GitHub). `historico` mostra tudo que está
-guardado (por SMS vem um link com os pontos mais recentes); `historico limpar` apaga.
+O app grava a posição **a cada 15 min, com ou sem internet** (e também a cada envio do rastreamento ou
+do modo furto), num histórico compacto. No chat:
+
+- `historico` – trajeto das últimas 24 h; `historico 6h`, `historico 90min`, `historico 2d`,
+  `historico tudo` para outros períodos (a mensagem traz atalhos 1h · 6h · 24h · 7d);
+- `historico gravar 10` muda o intervalo (5 a 240 min); `historico gravar off` desliga;
+- `historico limpar` apaga tudo.
+
+Se o aparelho ficar **sem internet** (inclusive com os dados ligados mas sem tráfego, ex.: sem crédito),
+quando a conexão volta o bot manda sozinho o trajeto do período offline. O botão **🗺 Abrir trajeto no
+mapa** abre a página [`docs/index.html`](docs/index.html) com os pontos no fragmento do link (depois do
+`#`, que o navegador não envia ao servidor: a localização não passa pelo GitHub). Por SMS,
+`PIN historico 6h` devolve um link com os pontos mais recentes que cabem na mensagem.
 
 Formato: `#v=1&p=<t0>.<lat0>.<lon0>_<dt>.<dlat>.<dlon>_…` – lat/lon inteiros (graus × 100000, ~1 m),
 horário em segundos; só o 1º ponto é absoluto, os demais são a diferença para o anterior; tudo em base 36.

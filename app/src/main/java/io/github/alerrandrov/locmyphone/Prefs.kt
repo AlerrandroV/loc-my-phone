@@ -179,6 +179,10 @@ class Prefs(ctx: Context) {
     var locHistory: String get() = str("loc_hist"); set(v) { putStr("loc_hist", v) }
     /** Horário (s) do último ponto já enviado ao Telegram como trajeto. */
     var locHistoryReportedTo: Long get() = long("loc_hist_sent", 0L); set(v) { putLong("loc_hist_sent", v) }
+    /** Intervalo (min) da gravação contínua do histórico, com ou sem internet; 0 = desligada. */
+    var histIntervalMin: Int
+        get() = int("hist_min", 15)
+        set(v) { putInt("hist_min", if (v <= 0) 0 else v.coerceIn(5, 240)) }
     /** Endereço da página do mapa (GitHub Pages). */
     var mapPageUrl: String
         get() = str("map_url").ifBlank { DEFAULT_MAP_URL }

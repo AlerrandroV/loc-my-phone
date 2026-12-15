@@ -18,7 +18,8 @@ class Commands(private val svc: GuardService) {
 
             📍 Localização
             local – posição atual (GPS funciona sem internet)
-            historico – trajeto gravado sem internet, num mapa
+            historico [6h|2d|90min|tudo] – trajeto das últimas horas no mapa (padrão 24h)
+            historico gravar <min>|off – gravação contínua (padrão a cada 15 min)
             historico limpar · historico url <endereço da página>
             rastrear <min> – envia a posição a cada N min
             parar – para o rastreamento
@@ -73,7 +74,7 @@ class Commands(private val svc: GuardService) {
 
         const val SMS_HELP = "PIN + comando: local, rastrear 10, parar, status, furto, normal, " +
             "alarme 60, silenciar, bloquear, conectar, wifi on, dados on, foto, foto flash, audio 15, " +
-            "galeria, historico, notificacoes on, msg texto, admins, admin add sms NUMERO (sem numero = o seu), " +
+            "galeria, historico 6h, notificacoes on, msg texto, admins, admin add sms NUMERO (sem numero = o seu), " +
             "admin del sms NUMERO, admin add tg CHATID, apagar PIN"
 
         /** Menu "/" do Telegram. */
@@ -91,7 +92,7 @@ class Commands(private val svc: GuardService) {
             "bloquear" to "Bloquear a tela",
             "conectar" to "Forçar conexão (avião/Wi-Fi/dados/GPS)",
             "rastrear" to "Rastrear a cada N min",
-            "historico" to "Trajeto gravado sem internet (mapa)",
+            "historico" to "Trajeto das últimas horas no mapa (ex.: /historico 6h)",
             "parar" to "Parar rastreamento",
             "furto" to "Ativar modo furto",
             "normal" to "Desativar modo furto",
@@ -439,18 +440,58 @@ class Commands(private val svc: GuardService) {
                 return r.text("🗺 Página do mapa: ${prefs.mapPageUrl}")
             }
         }
-        val pts = LocHistory.points(svc)
+        // historico gravar <min>|off – gravação contínua (com ou sem internet)
+        if (argN.startsWith("gravar") || argN.startsWith("intervalo")) {
+            val v = normalize(arg.substringAfter(' ', "").trim())
+            val min = when {
+                v in setOf("off", "desligar", "0", "nao") -> 0
+                v.toIntOrNull() != null -> v.toInt()
+                else -> return r.text("📍 Gravação contínua: " + recordingLabel() +
+                    "\nUse: historico gravar <minutos> (5 a 240) ou historico gravar off")
+            }
+            svc.setHistInterval(min)
+            return r.text("📍 Gravação contínua do histórico: " + recordingLabel() + ".")
+        }
+
+        // Período: "6", "6h", "90min", "2d", "tudo". Sem nada = últimas 24 h.
+        val all = argN in setOf("tudo", "all", "todo", "completo")
+        val seconds: Long = if (all) Long.MAX_VALUE / 4 else parsePeriod(argN)
+            ?: return r.text("Uso: historico [horas] – ex.: historico 6, historico 6h, historico 90min, " +
+                "historico 2d, historico tudo")
+        val label = if (all) "todo o histórico" else "últimas " + periodLabel(seconds)
+        val pts = if (all) LocHistory.points(svc) else LocHistory.since(svc, seconds)
         if (pts.isEmpty()) {
-            return r.text("🗺 Histórico vazio. As posições são gravadas quando o aparelho está sem internet " +
-                "durante o rastreamento ou o modo furto.")
+            return r.text("🗺 Nenhuma posição gravada em $label.\nGravação contínua: ${recordingLabel()}" +
+                if (prefs.histIntervalMin == 0) " (ligue com: historico gravar 15)" else "")
         }
         if (r.isSms) {
             // Link com os pontos mais recentes que cabem num SMS (até 3 partes).
             val link = LocHistory.latestLink(prefs.mapPageUrl, pts, 400)
-            svc.sendTrail(pts, "🗺 Histórico pedido por SMS de ${r.tag}", null)
-            return r.text(if (link != null) "Trajeto: $link" else "Historico grande demais para SMS; enviado ao Telegram.")
+            svc.sendTrail(pts, "🗺 Histórico ($label) pedido por SMS de ${r.tag}", null)
+            return r.text(if (link != null) "Trajeto ($label): $link" else "Historico grande demais para SMS; enviado ao Telegram.")
         }
-        svc.sendTrail(pts, "🗺 Histórico de localização", r.tgChat, r.tgThread)
+        svc.sendTrail(pts, "🗺 Histórico de localização – $label", r.tgChat, r.tgThread)
+    }
+
+    private fun recordingLabel() =
+        prefs.histIntervalMin.let { if (it > 0) "a cada $it min" else "desligada" }
+
+    /** "6" = 6 h; aceita sufixos min/m, h, d. Retorna segundos. */
+    private fun parsePeriod(s: String): Long? {
+        if (s.isBlank()) return 24 * 3600L
+        val m = Regex("^(\\d{1,4})\\s*(min|m|minutos?|h|horas?|d|dias?)?$").find(s.trim()) ?: return null
+        val n = m.groupValues[1].toLong().coerceAtLeast(1)
+        return when (m.groupValues[2].firstOrNull()) {
+            'm' -> n * 60
+            'd' -> n * 86400
+            else -> n * 3600
+        }
+    }
+
+    private fun periodLabel(sec: Long): String = when {
+        sec % 86400 == 0L -> "${sec / 86400} d"
+        sec % 3600 == 0L -> "${sec / 3600} h"
+        else -> "${sec / 60} min"
     }
 
     // ------------------------------------------------------------ supergrupo e tópicos

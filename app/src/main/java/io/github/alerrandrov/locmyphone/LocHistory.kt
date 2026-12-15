@@ -6,7 +6,9 @@ import kotlin.math.abs
 import kotlin.math.roundToLong
 
 /**
- * Histórico de localização compacto, gravado enquanto o aparelho está sem internet.
+ * Histórico de localização compacto. É gravado periodicamente (com ou sem internet) e nos
+ * envios do rastreamento/modo furto. Os pontos gravados sem internet viram um trajeto
+ * enviado automaticamente quando a conexão volta.
  *
  * Formato (o mesmo guardado no aparelho e posto no fragmento "#" do link da página do mapa):
  *   #v=1&p=<t0>.<lat0>.<lon0>_<dt>.<dlat>.<dlon>_<dt>.<dlat>.<dlon>...
@@ -58,8 +60,12 @@ object LocHistory {
 
     fun points(ctx: Context): List<Point> = decode(Prefs(ctx).locHistory)
 
-    /** Grava uma posição. Ignora repetições paradas no mesmo lugar por pouco tempo. */
-    fun add(ctx: Context, l: Location) {
+    /**
+     * Grava uma posição. Ignora repetições paradas no mesmo lugar por pouco tempo.
+     * [online]: a posição já foi/pode ser vista no chat, então não precisa entrar no
+     * trajeto automático de "voltou a internet" (a não ser que já haja pontos offline pendentes).
+     */
+    fun add(ctx: Context, l: Location, online: Boolean = false) {
         val p = Point(
             (if (l.time > 0) l.time else System.currentTimeMillis()) / 1000,
             (l.latitude * SCALE).roundToLong(),
@@ -71,16 +77,24 @@ object LocHistory {
             val last = list.lastOrNull()
             if (last != null) {
                 if (p.t <= last.t) return // mesma leitura (posição em cache)
-                // Parado (< ~5 m) há menos de 15 min: não vale gastar espaço.
-                if (abs(p.lat - last.lat) <= 5 && abs(p.lon - last.lon) <= 5 && p.t - last.t < 15 * 60) return
+                // Parado (< ~5 m) há menos de 30 min: não vale gastar espaço.
+                if (abs(p.lat - last.lat) <= 5 && abs(p.lon - last.lon) <= 5 && p.t - last.t < 30 * 60) return
             }
+            val nothingPending = last == null || last.t <= prefs.locHistoryReportedTo
             list = (list + p).takeLast(MAX_POINTS)
             prefs.locHistory = encode(list)
+            if (online && nothingPending) prefs.locHistoryReportedTo = p.t
         }
     }
 
     fun clear(ctx: Context) = synchronized(lock) {
         Prefs(ctx).let { it.locHistory = ""; it.locHistoryReportedTo = 0L }
+    }
+
+    /** Pontos das últimas [seconds] segundos. */
+    fun since(ctx: Context, seconds: Long): List<Point> {
+        val from = System.currentTimeMillis() / 1000 - seconds
+        return points(ctx).filter { it.t >= from }
     }
 
     /** Pontos ainda não enviados ao Telegram. */

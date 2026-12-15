@@ -194,6 +194,15 @@ object Telegram {
         return JSONObject().put("inline_keyboard", kb).toString()
     }
 
+    /** Botões de link (um por linha) seguidos de uma linha de botões de comando. */
+    fun urlKeyboard(buttons: List<Pair<String, String>>, commands: List<Pair<String, String>>): String {
+        val o = JSONObject(urlKeyboard(buttons))
+        val row = JSONArray()
+        commands.forEach { (label, data) -> row.put(JSONObject().put("text", label).put("callback_data", data.take(64))) }
+        if (row.length() > 0) o.getJSONArray("inline_keyboard").put(row)
+        return o.toString()
+    }
+
     /** Botões dentro da mensagem: pares (rótulo, comando). */
     fun inlineKeyboard(rows: List<List<Pair<String, String>>>): String {
         val kb = JSONArray()

@@ -8,8 +8,8 @@ import kotlin.math.roundToLong
 /**
  * Histórico de localização compacto, gravado enquanto o aparelho está sem internet.
  *
- * Formato (o mesmo guardado no aparelho e posto na query string da página do mapa):
- *   p=<t0>.<lat0>.<lon0>_<dt>.<dlat>.<dlon>_<dt>.<dlat>.<dlon>...
+ * Formato (o mesmo guardado no aparelho e posto no fragmento "#" do link da página do mapa):
+ *   #v=1&p=<t0>.<lat0>.<lon0>_<dt>.<dlat>.<dlon>_<dt>.<dlat>.<dlon>...
  * - lat/lon são inteiros (graus × 100000, ~1 m de precisão), sem vírgula;
  * - t é o horário em segundos (Unix);
  * - o primeiro ponto é absoluto, os demais são só a diferença para o anterior;
@@ -99,7 +99,7 @@ object LocHistory {
      */
     fun links(baseUrl: String, points: List<Point>, maxUrl: Int = MAX_URL): List<String> {
         if (points.isEmpty()) return emptyList()
-        val prefix = baseUrl + (if (baseUrl.contains('?')) "&" else "?") + "v=1&p="
+        val prefix = prefix(baseUrl)
         val budget = (maxUrl - prefix.length).coerceAtLeast(60)
         val parts = mutableListOf<String>()
         var cur = mutableListOf<Point>()
@@ -117,7 +117,7 @@ object LocHistory {
 
     /** O link mais recente que cabe em [maxUrl] caracteres (para SMS). */
     fun latestLink(baseUrl: String, points: List<Point>, maxUrl: Int): String? {
-        val prefix = baseUrl + (if (baseUrl.contains('?')) "&" else "?") + "v=1&p="
+        val prefix = prefix(baseUrl)
         var n = points.size
         while (n > 0) {
             val url = prefix + encode(points.takeLast(n))
@@ -126,6 +126,12 @@ object LocHistory {
         }
         return null
     }
+
+    /**
+     * Os dados vão no fragmento (#), não na query string (?): o navegador não envia o que
+     * vem depois do "#" ao servidor, então a localização não passa pelo GitHub Pages.
+     */
+    private fun prefix(baseUrl: String) = baseUrl.substringBefore('#') + "#v=1&p="
 
     fun describe(points: List<Point>): String {
         if (points.isEmpty()) return "nenhum ponto"

@@ -537,7 +537,7 @@ class GuardService : Service() {
         }
     }
 
-    /** Mensagem com botão(ões) que abrem a página do mapa com os pontos na query string. */
+    /** Mensagem com botão(ões) que abrem a página do mapa com os pontos no fragmento (#) do link. */
     fun sendTrail(pts: List<LocHistory.Point>, title: String, to: String?, thread: Long? = null): Boolean {
         val links = LocHistory.links(prefs.mapPageUrl, pts)
         if (links.isEmpty()) return false

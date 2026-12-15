@@ -124,10 +124,11 @@ bônus durante o uso, mas a defesa principal continua sendo o Device Owner. Dica
 Durante o rastreamento ou o modo furto, quando o aparelho está **sem internet** (inclusive com os dados
 ligados mas sem tráfego, ex.: sem crédito), cada posição é gravada num histórico compacto. Quando a internet
 volta, o bot manda uma mensagem com o botão **🗺 Abrir trajeto no mapa**, que abre a página
-[`docs/index.html`](docs/index.html) com os pontos na query string. `historico` mostra tudo que está
+[`docs/index.html`](docs/index.html) com os pontos no fragmento do link (depois do `#`, que o navegador não envia ao servidor:
+a localização não passa pelo GitHub). `historico` mostra tudo que está
 guardado (por SMS vem um link com os pontos mais recentes); `historico limpar` apaga.
 
-Formato: `?v=1&p=<t0>.<lat0>.<lon0>_<dt>.<dlat>.<dlon>_…` – lat/lon inteiros (graus × 100000, ~1 m),
+Formato: `#v=1&p=<t0>.<lat0>.<lon0>_<dt>.<dlat>.<dlon>_…` – lat/lon inteiros (graus × 100000, ~1 m),
 horário em segundos; só o 1º ponto é absoluto, os demais são a diferença para o anterior; tudo em base 36.
 Fica em torno de **10 caracteres por ponto**. Links longos são divididos em partes (um botão por parte).
 

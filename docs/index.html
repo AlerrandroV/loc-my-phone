@@ -47,7 +47,7 @@
 <div id="empty" hidden>
   <p>Nenhum dado de localização no endereço. Abra esta página pelo botão enviado pelo bot,
   ou cole o link (ou só o valor de <code>p=</code>) abaixo.</p>
-  <textarea id="paste" placeholder="https://…/?v=1&p=…"></textarea>
+  <textarea id="paste" placeholder="https://…/#v=1&p=…"></textarea>
   <button id="go">Mostrar no mapa</button>
 </div>
 <main id="main" hidden>
@@ -57,8 +57,8 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script>
 /*
- * Formato (gerado pelo app em LocHistory.kt):
- *   p=<t0>.<lat0>.<lon0>_<dt>.<dlat>.<dlon>_...
+ * Formato (gerado pelo app em LocHistory.kt), no fragmento do link:
+ *   #v=1&p=<t0>.<lat0>.<lon0>_<dt>.<dlat>.<dlon>_...
  * Números inteiros em base 36; o 1º ponto é absoluto e os demais são diferenças.
  * lat/lon = graus × 100000; t = segundos Unix.
  */
@@ -80,10 +80,11 @@ function decode(s) {
 }
 
 function dataFromUrl(u) {
-  // Aceita tanto a query string (?p=) quanto o fragmento (#p=).
-  const q = new URLSearchParams(u.search);
+  // O app manda no fragmento (#p=), que o navegador não envia ao servidor.
+  // A query string (?p=) continua aceita por compatibilidade.
   const h = new URLSearchParams(u.hash.replace(/^#/, ""));
-  return q.get("p") || h.get("p") || "";
+  const q = new URLSearchParams(u.search);
+  return h.get("p") || q.get("p") || "";
 }
 
 function haversine(a, b) {
@@ -177,10 +178,12 @@ function start() {
     const v = document.getElementById("paste").value.trim();
     let p = v;
     try { p = dataFromUrl(new URL(v)) || v; } catch (e) { p = v.replace(/^.*[?&#]p=/, ""); }
-    if (decode(p).length) location.search = "?v=1&p=" + p;
+    if (decode(p).length) { location.hash = "v=1&p=" + p; location.reload(); }
     else alert("Não reconheci os dados.");
   };
 }
+// Mudar só o "#" não recarrega a página: recarrega para mostrar o novo trajeto.
+addEventListener("hashchange", () => location.reload());
 start();
 </script>
 </body>

@@ -64,6 +64,11 @@ class MainActivity : ComponentActivity() {
     private var fwdNotif by mutableStateOf(false)
     private var wipeUninstall by mutableStateOf(true)
     private val wipeSelection = mutableStateListOf<String>()
+    private var notifGroup by mutableStateOf("")
+    private var autoTopic by mutableStateOf(false)
+    private var defaultTopic by mutableStateOf("")
+    private var topicMap by mutableStateOf<Map<String, Long>>(emptyMap())
+    private var showTopicDialog by mutableStateOf(false)
 
     private var busy by mutableStateOf<String?>(null)
     private var info by mutableStateOf<Pair<String, String>?>(null)
@@ -115,6 +120,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Valores lidos por último dos campos que os bots também alteram (admins, grupo, tópicos). */
+    private var loadedChat = ""
+    private var loadedTrusted = ""
+    private var loadedGroup = ""
+
+    /**
+     * Ao voltar para o app, pega o que foi mudado pelos comandos do Telegram/SMS – sem
+     * descartar o que o usuário estiver editando (só atualiza campos não mexidos).
+     */
+    private fun refreshRemoteFields() {
+        if (chat == loadedChat) chat = prefs.chatId
+        if (trusted == loadedTrusted) trusted = prefs.trustedNumber
+        if (notifGroup == loadedGroup) notifGroup = prefs.notifGroup
+        loadedChat = prefs.chatId; loadedTrusted = prefs.trustedNumber; loadedGroup = prefs.notifGroup
+        topicMap = prefs.notifTopics
+    }
+
     private fun loadFromPrefs() {
         token = prefs.botToken
         chat = prefs.chatId
@@ -132,6 +154,11 @@ class MainActivity : ComponentActivity() {
         wipeUninstall = prefs.wipeAppsUninstall
         wipeSelection.clear()
         wipeSelection.addAll(prefs.wipeAppList)
+        notifGroup = prefs.notifGroup
+        autoTopic = prefs.notifAutoTopic
+        defaultTopic = prefs.notifDefaultTopic.takeIf { it > 0 }?.toString() ?: ""
+        topicMap = prefs.notifTopics
+        loadedChat = chat; loadedTrusted = trusted; loadedGroup = notifGroup
     }
 
     // ------------------------------------------------------------------ tema
@@ -156,7 +183,9 @@ class MainActivity : ComponentActivity() {
         // Recarrega status/permissões quando a tela volta ao primeiro plano.
         val owner = LocalLifecycleOwner.current
         DisposableEffect(owner) {
-            val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) tick++ }
+            val obs = LifecycleEventObserver { _, e ->
+                if (e == Lifecycle.Event.ON_RESUME) { refreshRemoteFields(); tick++ }
+            }
             owner.lifecycle.addObserver(obs)
             onDispose { owner.lifecycle.removeObserver(obs) }
         }
@@ -189,6 +218,7 @@ class MainActivity : ComponentActivity() {
                     TriggersCard()
                     ProtectionsCard()
                     NotificationsCard()
+                    GroupCard()
                     WipeAppsCard()
                     PermissionsButtonsCard()
                     ShizukuCard()
@@ -202,6 +232,7 @@ class MainActivity : ComponentActivity() {
         info?.let { (t, m) -> InfoDialog(t, m) { info = null } }
         confirm?.let { ConfirmDialog(it) }
         if (showPicker) AppPickerDialog()
+        if (showTopicDialog) TopicDialog()
     }
 
     @Composable
@@ -370,15 +401,119 @@ class MainActivity : ComponentActivity() {
     private fun NotificationsCard() = SectionCard("Notificações", Icons.Filled.Notifications) {
         SwitchRow("Espelhar as notificações do aparelho no Telegram", fwdNotif) { fwdNotif = it }
         Text(
-            "Exige conceder “acesso a notificações” (botão abaixo ou via Shizuku). Para separar por app, " +
-                "adicione o bot como admin de um supergrupo com tópicos e envie /grupo lá; depois, dentro de " +
-                "cada tópico, /topico <app>." +
-                (prefs.notifGroup.takeIf { it.isNotBlank() }?.let { g ->
-                    " Grupo atual: $g (${prefs.notifTopics.size} apps com tópico)."
-                } ?: ""),
+            "Exige conceder “acesso a notificações” (botão abaixo ou via Shizuku). Para separar por app em " +
+                "tópicos de um supergrupo, veja a seção abaixo.",
             style = MaterialTheme.typography.bodySmall,
         )
         SaveButton()
+    }
+
+    @Composable
+    private fun GroupCard() = SectionCard("Supergrupo de notificações (tópicos)", Icons.Filled.Forum) {
+        Text(
+            "Crie um grupo no Telegram, ative os Tópicos (Editar grupo → Tópicos) e adicione o bot como " +
+                "administrador com “Gerenciar tópicos”. Mande uma mensagem no grupo e toque em “Detectar grupo”. " +
+                "Vazio = notificações vão para o chat dos administradores.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Field(notifGroup, { notifGroup = it.trim() }, "Chat ID do supergrupo (-100…)")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = { detectGroup() }, modifier = Modifier.weight(1f)) { Text("Detectar grupo") }
+            OutlinedButton(onClick = { testGroup() }, modifier = Modifier.weight(1f)) { Text("Testar") }
+        }
+        SwitchRow("Criar um tópico automaticamente para cada app novo", autoTopic) { autoTopic = it }
+        Field(defaultTopic, { defaultTopic = it.filter { c -> c.isDigit() } },
+            "Tópico para apps sem tópico próprio (ID; vazio = Geral)", keyboard = KeyboardType.Number)
+
+        Text("Apps com tópico próprio", style = MaterialTheme.typography.titleSmall)
+        if (topicMap.isEmpty()) {
+            Text("Nenhum.", style = MaterialTheme.typography.bodyMedium)
+        } else {
+            topicMap.entries.sortedWith(compareBy({ it.value }, { AppRemover.label(this@MainActivity, it.key).lowercase() }))
+                .forEach { (pkg, t) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("${AppRemover.label(this@MainActivity, pkg)} → tópico $t", style = MaterialTheme.typography.bodyMedium)
+                            Text(pkg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                        }
+                        IconButton(onClick = { prefs.removeTopic(pkg); topicMap = prefs.notifTopics }) {
+                            Icon(Icons.Filled.Delete, "Remover")
+                        }
+                    }
+                }
+        }
+        OutlinedButton(onClick = { openTopicDialog() }) {
+            Icon(Icons.Filled.Add, null); Spacer(Modifier.width(6.dp)); Text("Vincular apps a um tópico…")
+        }
+        SaveButton()
+    }
+
+    /**
+     * Escolhe apps e o tópico. Com o ID vazio, o bot cria um tópico novo (com o nome do app)
+     * para cada app escolhido.
+     */
+    @Composable
+    private fun TopicDialog() {
+        val apps = pickerApps
+        val selected = remember { mutableStateListOf<String>() }
+        var topic by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showTopicDialog = false },
+            title = { Text("Vincular apps a um tópico") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = topic,
+                        onValueChange = { topic = it.filter { c -> c.isDigit() } },
+                        label = { Text("ID do tópico (vazio = criar um por app)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                    Text(
+                        "O ID aparece no link de uma mensagem do tópico: t.me/c/<grupo>/<ID do tópico>/<msg>. " +
+                            "Ou envie /topico <app> dentro do tópico.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(vertical = 6.dp),
+                    )
+                    if (apps == null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(22.dp)); Spacer(Modifier.width(12.dp)); Text("Carregando apps…")
+                        }
+                    } else {
+                        Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                            apps.forEach { (pkg, name) ->
+                                Row(
+                                    Modifier.fillMaxWidth().clickableNoRipple {
+                                        if (pkg in selected) selected.remove(pkg) else selected.add(pkg)
+                                    },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(checked = pkg in selected, onCheckedChange = {
+                                        if (it) selected.add(pkg) else selected.remove(pkg)
+                                    })
+                                    Spacer(Modifier.width(4.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(name + (topicMap[pkg]?.let { " (tópico $it)" } ?: ""), style = MaterialTheme.typography.bodyMedium)
+                                        Text(pkg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = apps != null && selected.isNotEmpty(),
+                    onClick = {
+                        showTopicDialog = false
+                        linkTopic(selected.toList(), topic.toLongOrNull())
+                    },
+                ) { Text(if (topic.isBlank()) "Criar tópicos" else "Vincular") }
+            },
+            dismissButton = { TextButton(onClick = { showTopicDialog = false }) { Text("Cancelar") } },
+        )
     }
 
     @Composable
@@ -635,6 +770,15 @@ class MainActivity : ComponentActivity() {
         prefs.forwardNotifications = fwdNotif
         prefs.wipeAppsUninstall = wipeUninstall
         prefs.wipeApps = wipeSelection.joinToString(",")
+        val g = notifGroup.trim()
+        if (g.isNotEmpty() && !Regex("-\\d{5,20}").matches(g)) {
+            toast("O chat ID do supergrupo começa com - (ex.: -1001234567890)")
+            return false
+        }
+        prefs.notifGroup = g
+        prefs.notifAutoTopic = autoTopic && g.isNotEmpty()
+        prefs.notifDefaultTopic = defaultTopic.toLongOrNull() ?: 0L
+        loadedChat = prefs.chatId; loadedTrusted = prefs.trustedNumber; loadedGroup = prefs.notifGroup
         Thread { Enforcer.applyBaseline(this) }.start()
         tick++
         return true
@@ -711,6 +855,92 @@ class MainActivity : ComponentActivity() {
 
     private fun openPicker() {
         showPicker = true
+        loadApps()
+    }
+
+    private fun openTopicDialog() {
+        if (notifGroup.isBlank()) return toast("Informe ou detecte o supergrupo primeiro")
+        showTopicDialog = true
+        loadApps()
+    }
+
+    /** Detecta o supergrupo pela última mensagem recebida num grupo. */
+    private fun detectGroup() {
+        val t = token.trim()
+        if (t.isBlank()) return toast("Configure o token do bot primeiro")
+        if (GuardService.running) {
+            return toast("Com a proteção ativa, envie /grupo dentro do grupo: o bot configura sozinho.")
+        }
+        busy = "Procurando mensagem de grupo…"
+        Thread {
+            val msg = try {
+                val updates = Telegram.getUpdates(t, 0, 0)
+                var found: org.json.JSONObject? = null
+                for (i in updates.length() - 1 downTo 0) {
+                    val u = updates.getJSONObject(i)
+                    val m = u.optJSONObject("message") ?: u.optJSONObject("my_chat_member") ?: continue
+                    val c = m.optJSONObject("chat") ?: continue
+                    if (c.optString("type") == "supergroup" || c.optString("type") == "group") { found = c; break }
+                }
+                if (found == null) "Nenhuma mensagem de grupo encontrada. Envie algo no grupo (ex.: /grupo) e tente de novo."
+                else {
+                    val id = found.getLong("id").toString()
+                    runOnUiThread { notifGroup = id }
+                    "Grupo “${found.optString("title")}” detectado: $id" +
+                        if (found.optBoolean("is_forum")) "" else
+                            "\n\n⚠️ Os tópicos não estão ativados neste grupo (ou ele ainda não virou supergrupo)."
+                }
+            } catch (e: Exception) {
+                "Erro: ${e.message}"
+            }
+            runOnUiThread { busy = null; info = "Detectar grupo" to msg }
+        }.start()
+    }
+
+    private fun testGroup() {
+        if (!save()) return
+        if (prefs.notifGroup.isBlank()) return toast("Informe o chat ID do supergrupo")
+        busy = "Enviando ao grupo…"
+        Thread {
+            val msg = try {
+                Telegram.sendMessage(prefs.botToken, prefs.notifGroup,
+                    "✅ Loc My Phone: as notificações vão chegar neste grupo.", null, prefs.notifDefaultTopic.takeIf { it > 0 })
+                "Mensagem enviada ao grupo."
+            } catch (e: Exception) {
+                "Erro: ${e.message}"
+            }
+            runOnUiThread { busy = null; info = "Testar grupo" to msg }
+        }.start()
+    }
+
+    /** Vincula os apps ao tópico [topic]; null = o bot cria um tópico por app. */
+    private fun linkTopic(pkgs: List<String>, topic: Long?) {
+        if (!save()) return
+        if (topic != null) {
+            pkgs.forEach { prefs.setTopic(it, topic) }
+            topicMap = prefs.notifTopics
+            return toast("${pkgs.size} app(s) vinculado(s) ao tópico $topic")
+        }
+        busy = "Criando tópicos…"
+        Thread {
+            val lines = pkgs.map { pkg ->
+                val name = AppRemover.label(this, pkg)
+                try {
+                    val id = Telegram.createForumTopic(prefs.botToken, prefs.notifGroup, name)
+                    prefs.setTopic(pkg, id)
+                    "✅ $name → tópico $id"
+                } catch (e: Exception) {
+                    "❌ $name: ${e.message}"
+                }
+            }
+            val hint = if (lines.any { it.startsWith("❌") })
+                "\n\nO bot precisa ser administrador do grupo com a permissão “Gerenciar tópicos”, e os tópicos " +
+                    "precisam estar ativados." else ""
+            runOnUiThread { busy = null; topicMap = prefs.notifTopics; info = "Criar tópicos" to lines.joinToString("\n") + hint }
+        }.start()
+    }
+
+    private fun loadApps() {
         pickerApps = null
         Thread {
             val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)

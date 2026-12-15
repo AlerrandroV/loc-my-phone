@@ -247,6 +247,11 @@ Em **Settings → Secrets and variables → Actions** do repositório crie:
 
 Guarde o `release.jks` em lugar seguro e **não** o coloque no repositório.
 
+Depois de cadastrar os secrets, o APK que já está instalado (assinado com a chave temporária) precisa ser
+desinstalado **uma última vez**; a partir daí todos os builds saem com a mesma chave e instalam por cima,
+mantendo as configurações. Se o app for Device Owner, antes de desinstalar rode
+`adb shell dpm remove-active-admin io.github.alerrandrov.locmyphone/.AdminReceiver`.
+
 ### Termux (opcional)
 
 Para o comando `termux`:
@@ -288,6 +293,11 @@ Build local: `./gradlew assembleRelease` (precisa do Android SDK).
 
 
 #### Notificações organizadas em supergrupo (um tópico por app)
+
+Tudo isso também pode ser feito pelo app, na seção **Supergrupo de notificações**: detectar o grupo,
+testar, ligar a criação automática, escolher o tópico padrão e vincular apps a tópicos (informando o ID
+do tópico, ou deixando em branco para o bot criar um tópico por app). Os comandos abaixo fazem o mesmo
+pelo chat.
 
 Para não misturar as notificações com os comandos no chat dos administradores:
 

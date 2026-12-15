@@ -18,6 +18,8 @@ class Commands(private val svc: GuardService) {
 
             📍 Localização
             local – posição atual (GPS funciona sem internet)
+            historico – trajeto gravado sem internet, num mapa
+            historico limpar · historico url <endereço da página>
             rastrear <min> – envia a posição a cada N min
             parar – para o rastreamento
 
@@ -31,6 +33,21 @@ class Commands(private val svc: GuardService) {
             notificacoes on|off – espelha as notificações no Telegram
             remover – remove já os apps sensíveis configurados
             apagar <PIN> – APAGA O APARELHO (irreversível)
+
+            📂 Notificações em supergrupo (um tópico por app)
+            grupo – (enviado no grupo) passa a mandar as notificações para ele
+            grupo off – notificações voltam para o chat dos admins
+            topico <app> [, app2] – (dentro do tópico) manda as notificações do app para ele
+            topico <ID do tópico> <app> – o mesmo, de fora do tópico
+            topico padrao – apps sem tópico caem neste tópico
+            topico auto on|off – o bot cria sozinho um tópico para cada app
+            topico del <app> · topicos – remove / lista
+
+            👥 Administradores
+            admins – lista quem controla o aparelho
+            admin add tg <chat ID> – autoriza outro chat do Telegram
+            admin add sms <número> – adiciona número que recebe os alertas por SMS
+            admin del tg <chat ID> · admin del sms <número> – remove
 
             🖼 Galeria e mídia
             galeria – lista as mídias recentes
@@ -56,7 +73,8 @@ class Commands(private val svc: GuardService) {
 
         const val SMS_HELP = "PIN + comando: local, rastrear 10, parar, status, furto, normal, " +
             "alarme 60, silenciar, bloquear, conectar, wifi on, dados on, foto, foto flash, audio 15, " +
-            "galeria, notificacoes on, msg texto, apagar PIN"
+            "galeria, historico, notificacoes on, msg texto, admins, admin add sms NUMERO (sem numero = o seu), " +
+            "admin del sms NUMERO, admin add tg CHATID, apagar PIN"
 
         /** Menu "/" do Telegram. */
         val MENU = listOf(
@@ -73,9 +91,14 @@ class Commands(private val svc: GuardService) {
             "bloquear" to "Bloquear a tela",
             "conectar" to "Forçar conexão (avião/Wi-Fi/dados/GPS)",
             "rastrear" to "Rastrear a cada N min",
+            "historico" to "Trajeto gravado sem internet (mapa)",
             "parar" to "Parar rastreamento",
             "furto" to "Ativar modo furto",
             "normal" to "Desativar modo furto",
+            "admins" to "Ver/adicionar/remover administradores",
+            "grupo" to "Usar este grupo para as notificações",
+            "topico" to "Mandar as notificações de um app para este tópico",
+            "topicos" to "Listar os tópicos de notificação",
             "ajuda" to "Lista de comandos",
         )
 
@@ -147,6 +170,8 @@ class Commands(private val svc: GuardService) {
                 )
             }
 
+            "historico", "trajeto", "history", "percurso" -> doHistory(r, arg, argN)
+
             "parar", "stop" -> {
                 svc.setTracking(0, "")
                 r.text(if (prefs.stolen) "Rastreamento manual parado (o modo furto continua enviando)." else "Rastreamento parado.")
@@ -211,7 +236,7 @@ class Commands(private val svc: GuardService) {
                 val (file, err) = Recorder.record(svc, sec)
                 if (file == null) return r.text("Falhou: $err")
                 // m4a/AAC → sendAudio (sendVoice exigiria OGG/Opus). Toca no próprio chat.
-                val ok = svc.tgFile(file, "sendAudio", "audio", "audio_${sec}s.m4a", "audio/mp4", "🎙 Áudio de $sec s")
+                val ok = svc.tgFile(file, "sendAudio", "audio", "audio_${sec}s.m4a", "audio/mp4", "🎙 Áudio de $sec s", to = r.tgChat, thread = r.tgThread)
                 r.text(if (ok) "🎙 Áudio enviado ao Telegram." else "🎙 Áudio gravado; vai ao Telegram quando houver internet.")
             }
 
@@ -310,6 +335,13 @@ class Commands(private val svc: GuardService) {
                 r.text(header + res.text.ifBlank { "(sem saída)" }.take(if (r.isSms) 300 else 3500))
             }
 
+            "admins", "admin", "administradores", "administrador" -> doAdmin(r, arg)
+
+            "grupo", "group", "supergrupo" -> doGroup(r, argN)
+
+            "topico", "topic", "topicos", "topics" ->
+                if (cmd == "topicos" || cmd == "topics") r.text(topicList()) else doTopic(r, arg)
+
             "apagar", "wipe", "formatar" -> {
                 if (prefs.smsPin.length < 4 || arg != prefs.smsPin) {
                     r.text("⚠️ Para apagar TUDO envie: apagar <PIN do SMS>. Isto é irreversível.")
@@ -322,6 +354,264 @@ class Commands(private val svc: GuardService) {
 
             else -> r.text("Comando desconhecido: \"$cmd\". Envie \"ajuda\".")
         }
+    }
+
+    // ------------------------------------------------------------ administradores
+
+    private fun adminList(): String {
+        val chats = prefs.chatIds
+        val nums = prefs.trustedNumbers
+        return "👥 Administradores\n" +
+            "Telegram (${chats.size}): " + chats.joinToString(", ").ifEmpty { "nenhum" } + "\n" +
+            "SMS (${nums.size}): " + nums.joinToString(", ").ifEmpty { "nenhum" } + "\n" +
+            "Comandos por SMS exigem o PIN, de qualquer número; os números da lista recebem os alertas."
+    }
+
+    private val ADMIN_USAGE = "Uso:\nadmins – lista\nadmin add tg <chat ID>\nadmin add sms <número>\n" +
+        "admin del tg <chat ID>\nadmin del sms <número>"
+
+    /**
+     * admin [lista] | admin add|del tg|sms <valor>. Por SMS, "admin add sms" sem número
+     * adiciona o próprio remetente. Toda mudança é avisada a todos os administradores.
+     */
+    private fun doAdmin(r: GuardService.Reply, arg: String) {
+        val words = arg.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val op = words.getOrNull(0)?.let { normalize(it) }
+        if (op == null || op in setOf("lista", "list", "listar", "ver")) return r.text(adminList())
+        val add = when (op) {
+            "add", "adicionar", "add+", "+", "novo", "incluir" -> true
+            "del", "rm", "remover", "remove", "-", "tirar", "excluir" -> false
+            else -> return r.text(ADMIN_USAGE)
+        }
+        val kind = words.getOrNull(1)?.let { normalize(it) }
+        val value = words.drop(2).joinToString(" ").trim()
+        val who = if (r.isSms) "SMS de ${r.tag}" else "chat ${r.tgChat ?: "?"}"
+        val result: String = when (kind) {
+            "tg", "telegram", "chat" -> {
+                val id = Prefs.parseChatIds(value).firstOrNull()
+                    ?: return r.text("Informe o chat ID. Ex.: admin ${if (add) "add" else "del"} tg 123456789")
+                if (add) {
+                    if (!prefs.addChatId(id)) return r.text("O chat $id já é administrador.")
+                    // Boas-vindas ao novo admin (só chega se ele já tiver escrito ao bot).
+                    val ok = svc.tg("✅ Você agora é administrador do Loc My Phone.\n\n" + HELP, MAIN_KB, id)
+                    "✅ Chat $id adicionado como administrador do Telegram." +
+                        if (ok) "" else "\n⚠️ Ainda não consegui escrever a ele: peça para mandar uma mensagem ao bot."
+                } else {
+                    if (id !in prefs.chatIds) return r.text("O chat $id não está na lista.")
+                    if (prefs.chatIds.size <= 1) return r.text("⚠️ Não dá para remover o último administrador do Telegram.")
+                    prefs.removeChatId(id)
+                    "🗑 Chat $id removido dos administradores do Telegram."
+                }
+            }
+            "sms", "numero", "tel", "telefone", "celular" -> {
+                val number = Prefs.cleanPhone(value).ifEmpty { if (r.isSms) r.tag else "" }
+                if (number.length < 3) return r.text("Informe o número. Ex.: admin ${if (add) "add" else "del"} sms +5511999999999")
+                if (add) {
+                    if (!prefs.addNumber(number)) return r.text("O número $number já é administrador.")
+                    "✅ Número $number adicionado: passa a receber os alertas por SMS."
+                } else {
+                    if (!prefs.removeNumber(number)) return r.text("O número $number não está na lista.")
+                    "🗑 Número $number removido dos administradores."
+                }
+            }
+            else -> return r.text(ADMIN_USAGE)
+        }
+        r.text(result + "\n\n" + adminList())
+        // Os outros admins ficam sabendo de qualquer mudança (quem pediu já recebeu acima).
+        if (r.isSms) return // a resposta por SMS já é copiada a todos no Telegram
+        val others = prefs.chatIds.filter { it != r.tgChat }
+        others.forEach { svc.tg("👥 Mudança de administradores ($who):\n$result", to = it) }
+    }
+
+    // ------------------------------------------------------------ histórico de localização
+
+    private fun doHistory(r: GuardService.Reply, arg: String, argN: String) {
+        when {
+            argN in setOf("limpar", "apagar", "zerar", "clear") -> {
+                LocHistory.clear(svc)
+                return r.text("🗺 Histórico de localização apagado.")
+            }
+            argN.startsWith("url") -> {
+                val url = arg.substringAfter(' ', "").trim()
+                if (url.isEmpty()) return r.text("🗺 Página do mapa: ${prefs.mapPageUrl}\nPara trocar: historico url https://…")
+                if (!url.startsWith("https://")) return r.text("O endereço precisa começar com https://")
+                prefs.mapPageUrl = url
+                return r.text("🗺 Página do mapa: ${prefs.mapPageUrl}")
+            }
+        }
+        val pts = LocHistory.points(svc)
+        if (pts.isEmpty()) {
+            return r.text("🗺 Histórico vazio. As posições são gravadas quando o aparelho está sem internet " +
+                "durante o rastreamento ou o modo furto.")
+        }
+        if (r.isSms) {
+            // Link com os pontos mais recentes que cabem num SMS (até 3 partes).
+            val link = LocHistory.latestLink(prefs.mapPageUrl, pts, 400)
+            svc.sendTrail(pts, "🗺 Histórico pedido por SMS de ${r.tag}", null)
+            return r.text(if (link != null) "Trajeto: $link" else "Historico grande demais para SMS; enviado ao Telegram.")
+        }
+        svc.sendTrail(pts, "🗺 Histórico de localização", r.tgChat, r.tgThread)
+    }
+
+    // ------------------------------------------------------------ supergrupo e tópicos
+
+    private fun isGroup(chat: String?) = chat != null && chat.startsWith("-")
+
+    private fun doGroup(r: GuardService.Reply, argN: String) {
+        when {
+            argN in setOf("off", "desligar", "remover", "sair", "nao") -> {
+                prefs.notifGroup = ""
+                r.text("📂 Supergrupo desligado: as notificações voltam para o chat dos administradores.")
+            }
+            Prefs.parseChatIds(argN).size == 1 && argN.startsWith("-") -> {
+                prefs.notifGroup = argN
+                r.text("📂 Notificações vão para o grupo $argN.\n" + topicList())
+            }
+            isGroup(r.tgChat) -> {
+                prefs.notifGroup = r.tgChat!!
+                val warn = if (r.tgForum) "" else "\n⚠️ Este grupo não está com os tópicos ativados " +
+                    "(Editar grupo → Tópicos). Sem isso tudo cai no mesmo chat."
+                r.text("📂 Este grupo passa a receber as notificações.$warn\n\n" +
+                    "Agora crie um tópico para cada app e, dentro dele, envie: /topico <app> (ex.: /topico whatsapp). " +
+                    "Ou ligue a criação automática: /topico auto on" +
+                    if (prefs.forwardNotifications) "" else "\n\nObs.: o espelho está desligado. Ligue com /notificacoes on")
+            }
+            else -> r.text(
+                "📂 Supergrupo: " + prefs.notifGroup.ifBlank { "nenhum (notificações vão para os admins)" } +
+                    "\nPara configurar: adicione o bot a um supergrupo com tópicos, como administrador, e envie /grupo lá dentro.",
+            )
+        }
+    }
+
+    private fun appLabel(pkg: String): String = runCatching {
+        val pm = svc.packageManager
+        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+    }.getOrDefault(pkg)
+
+    /**
+     * Converte o texto em pacotes. Itens separados por vírgula; cada item é um pacote
+     * (tem ".") ou o nome do app (ex.: "whatsapp", "mercado pago").
+     * Retorna (pacotes, erros).
+     */
+    private fun resolveApps(text: String): Pair<List<String>, List<String>> {
+        val pkgs = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+        val installed by lazy {
+            runCatching { svc.packageManager.getInstalledApplications(0) }.getOrDefault(emptyList())
+                .map { it.packageName to normalize(svc.packageManager.getApplicationLabel(it).toString()) }
+        }
+        for (piece in text.split(',').map { it.trim() }.filter { it.isNotEmpty() }) {
+            val words = piece.split(Regex("\\s+"))
+            if (words.all { it.contains('.') }) {
+                words.forEach { if (RemoteScreen.isSafePackage(it)) pkgs += it else errors += "pacote inválido: $it" }
+                continue
+            }
+            val q = normalize(piece)
+            val exact = installed.filter { it.second == q }
+            val found = exact.ifEmpty { installed.filter { it.second.contains(q) } }
+            when {
+                found.size == 1 -> pkgs += found[0].first
+                found.isEmpty() -> errors += "nenhum app com o nome \"$piece\""
+                else -> errors += "\"$piece\" é ambíguo: " +
+                    found.take(6).joinToString(", ") { it.first } + " – use o nome do pacote"
+            }
+        }
+        return pkgs.distinct() to errors
+    }
+
+    private fun topicList(): String {
+        val group = prefs.notifGroup
+        val topics = prefs.notifTopics
+        return buildString {
+            append("📂 Supergrupo: ").append(group.ifBlank { "nenhum (notificações vão para os admins)" })
+            append("\nEspelho de notificações: ").append(if (prefs.forwardNotifications) "ligado" else "desligado")
+            append("\nTópico padrão: ").append(prefs.notifDefaultTopic.takeIf { it > 0 }?.toString() ?: "Geral")
+            append("\nCriação automática de tópicos: ").append(if (prefs.notifAutoTopic) "ligada" else "desligada")
+            if (topics.isEmpty()) append("\n\nNenhum app com tópico próprio.")
+            else {
+                append("\n\nApps → tópico:")
+                topics.entries.sortedBy { it.value }.forEach { (pkg, t) ->
+                    append("\n• ").append(appLabel(pkg)).append(" (").append(pkg).append(") → ").append(t)
+                }
+            }
+        }
+    }
+
+    private val TOPIC_USAGE = "Uso (dentro do tópico do grupo):\n/topico <app> [, outro app]\n" +
+        "De fora: topico <ID do tópico> <app>\ntopico padrao [ID] · topico auto on|off\n" +
+        "topico del <app> · topico limpar · topicos"
+
+    private fun doTopic(r: GuardService.Reply, arg: String) {
+        val first = arg.substringBefore(' ').let { normalize(it) }
+        val rest = arg.substringAfter(' ', "").trim()
+        if (arg.isBlank() || first in setOf("lista", "listar", "ver")) return r.text(topicList() + "\n\n" + TOPIC_USAGE)
+
+        // Comando enviado num grupo diferente do configurado: avisa em vez de misturar.
+        if (isGroup(r.tgChat)) {
+            if (prefs.notifGroup.isBlank()) prefs.notifGroup = r.tgChat!!
+            else if (prefs.notifGroup != r.tgChat) {
+                return r.text("⚠️ As notificações estão configuradas para outro grupo (${prefs.notifGroup}). " +
+                    "Envie /grupo aqui para usar este.")
+            }
+        }
+
+        when (first) {
+            "auto", "automatico" -> {
+                val on = when (normalize(rest)) {
+                    "on", "ligar", "liga", "1", "sim" -> true
+                    "off", "desligar", "desliga", "0", "nao" -> false
+                    else -> return r.text("Uso: topico auto on|off")
+                }
+                if (on && prefs.notifGroup.isBlank()) return r.text("Configure o grupo antes: envie /grupo dentro dele.")
+                prefs.notifAutoTopic = on
+                return r.text(
+                    if (on) "📂 Criação automática ligada: cada app novo ganha um tópico com o nome dele. " +
+                        "O bot precisa ser admin do grupo com a permissão \"Gerenciar tópicos\"."
+                    else "📂 Criação automática desligada: apps sem tópico vão para o tópico padrão.",
+                )
+            }
+            "padrao", "geral", "default" -> {
+                val id = rest.toLongOrNull() ?: r.tgThread ?: 0L
+                prefs.notifDefaultTopic = id
+                return r.text("📂 Apps sem tópico próprio vão para " + if (id > 0) "o tópico $id." else "o tópico Geral.")
+            }
+            "del", "remover", "rm", "tirar", "excluir" -> {
+                val (pkgs, errors) = resolveApps(rest)
+                if (pkgs.isEmpty() && errors.isEmpty()) return r.text("Uso: topico del <app>")
+                val removed = pkgs.filter { prefs.removeTopic(it) }
+                val notMapped = pkgs - removed.toSet()
+                return r.text(buildString {
+                    if (removed.isNotEmpty()) append("🗑 Sem tópico próprio agora: ").append(removed.joinToString(", ") { appLabel(it) })
+                    if (notMapped.isNotEmpty()) append("\nNão tinham tópico: ").append(notMapped.joinToString(", "))
+                    errors.forEach { append("\n⚠️ ").append(it) }
+                }.trim())
+            }
+            "limpar", "clear", "zerar" -> {
+                prefs.clearTopics()
+                return r.text("📂 Todos os vínculos de app → tópico foram removidos.")
+            }
+        }
+
+        // topico [ID] <apps>
+        val explicit = first.toLongOrNull()
+        val thread = explicit ?: r.tgThread
+        val appsText = if (explicit != null) rest else arg
+        if (thread == null || thread <= 0) {
+            return r.text("Envie o comando dentro do tópico do grupo, ou informe o ID: topico <ID do tópico> <app>.\n" +
+                "(O ID aparece no link de uma mensagem do tópico: t.me/c/<grupo>/<ID do tópico>/<msg>)")
+        }
+        if (prefs.notifGroup.isBlank()) return r.text("Configure o grupo antes: envie /grupo dentro dele.")
+        val (pkgs, errors) = resolveApps(appsText)
+        if (pkgs.isEmpty()) {
+            return r.text((errors.joinToString("\n") { "⚠️ $it" } + "\n\n" + TOPIC_USAGE).trim())
+        }
+        pkgs.forEach { prefs.setTopic(it, thread) }
+        r.text(buildString {
+            append("📂 Notificações de ").append(pkgs.joinToString(", ") { "${appLabel(it)} ($it)" })
+            append(" vão para o tópico ").append(thread).append(".")
+            errors.forEach { append("\n⚠️ ").append(it) }
+            if (!prefs.forwardNotifications) append("\nObs.: o espelho está desligado. Ligue com /notificacoes on")
+        })
     }
 
     /** Limite de upload de bot do Telegram. */
@@ -342,9 +632,9 @@ class Commands(private val svc: GuardService) {
         val file = Gallery.copyToTemp(svc, item) ?: return r.text("Falhou ao ler o arquivo.")
         val caption = "${if (item.video) "🎬" else "📷"} ${item.name} · ${Gallery.humanSize(item.size)}"
         val ok = if (item.video) {
-            svc.tgFile(file, "sendVideo", "video", item.name, "video/mp4", caption)
+            svc.tgFile(file, "sendVideo", "video", item.name, "video/mp4", caption, to = r.tgChat, thread = r.tgThread)
         } else {
-            svc.tgFile(file, "sendPhoto", "photo", item.name, "image/jpeg", caption)
+            svc.tgFile(file, "sendPhoto", "photo", item.name, "image/jpeg", caption, to = r.tgChat, thread = r.tgThread)
         }
         r.text(if (ok) "Enviado ao Telegram: ${item.name}" else "Vai ao Telegram quando houver internet: ${item.name}")
     }

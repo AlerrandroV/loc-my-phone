@@ -15,12 +15,13 @@ de adb sem root.
 
 | Recurso | Como |
 |---|---|
-| Controle remoto pela internet | Bot do Telegram (só o seu chat ID é obedecido) |
+| Controle remoto pela internet | Bot do Telegram (só os chat IDs de administrador são obedecidos) |
+| Vários administradores | Vários chat IDs do Telegram e vários números de SMS; dá para adicionar/remover pelos próprios bots (`admin add tg …`, `admin add sms …`) |
 | Localização sem internet | GPS + resposta por SMS (`<PIN> local`) |
 | Detecta furto | Troca/remoção do chip, N senhas erradas na tela de bloqueio, comando remoto |
 | Modo furto | Bloqueia a tela, força Wi-Fi/GPS, desliga modo avião, trava atalhos rápidos, envia a posição a cada N min (Telegram ou SMS se offline) |
 | Foto do intruso | Câmera frontal após senhas erradas ou por comando |
-| Avisa troca de chip | Telegram + SMS enviado **pelo chip novo** ao seu número de confiança (revela o número do ladrão) |
+| Avisa troca de chip | Telegram + SMS enviado **pelo chip novo** aos números de administrador (revela o número do ladrão) |
 | Sobrevive a reinício | Roda em Direct Boot: funciona mesmo antes de alguém desbloquear o aparelho |
 | Fila offline | Mensagens do Telegram que não saíram são reenviadas quando a internet volta; SMS que falharam são reenviados automaticamente |
 | Controle da tela | Print com botões, toques, gestos, digitação, abrir apps (Shizuku/root) ou cliques por texto e leitura da tela (acessibilidade) |
@@ -54,6 +55,10 @@ wifi on|off
 dados on|off        (só com root)
 lanterna on|off
 apagar <PIN>        apaga TODO o aparelho (irreversível)
+admins              lista os administradores
+admin add tg <id>   autoriza outro chat do Telegram
+admin add sms <nº>  adiciona número que recebe alertas (por SMS, sem número = o remetente)
+admin del tg <id> · admin del sms <nº>   remove
 
 # Controle da tela – Shizuku/root, ou acessibilidade
 tela [grade]        print da tela (com "grade" mostra as coordenadas)
@@ -114,6 +119,22 @@ depuração sem fio). Por isso ele é ótimo para a **configuração** – o que
 bônus durante o uso, mas a defesa principal continua sendo o Device Owner. Dica: no app Shizuku, ative
 "Iniciar na inicialização" (Android 13+, só funciona se o aparelho conectar a um Wi-Fi conhecido).
 
+### Histórico de localização offline (trajeto no mapa)
+
+Durante o rastreamento ou o modo furto, quando o aparelho está **sem internet** (inclusive com os dados
+ligados mas sem tráfego, ex.: sem crédito), cada posição é gravada num histórico compacto. Quando a internet
+volta, o bot manda uma mensagem com o botão **🗺 Abrir trajeto no mapa**, que abre a página
+[`docs/index.html`](docs/index.html) com os pontos no fragmento do link (depois do `#`, que o navegador não envia ao servidor:
+a localização não passa pelo GitHub). `historico` mostra tudo que está
+guardado (por SMS vem um link com os pontos mais recentes); `historico limpar` apaga.
+
+Formato: `#v=1&p=<t0>.<lat0>.<lon0>_<dt>.<dlat>.<dlon>_…` – lat/lon inteiros (graus × 100000, ~1 m),
+horário em segundos; só o 1º ponto é absoluto, os demais são a diferença para o anterior; tudo em base 36.
+Fica em torno de **10 caracteres por ponto**. Links longos são divididos em partes (um botão por parte).
+
+Para publicar a página: **Settings → Pages → Deploy from a branch → `main` / `docs`**. O endereço padrão é
+`https://alerrandrov.github.io/loc-my-phone/`; para usar outro: `historico url https://…`.
+
 ### Acessibilidade (controle da tela sem Shizuku/root)
 
 O serviço de acessibilidade é a forma de controlar a interface **sem Shizuku nem root**, usando só uma
@@ -156,10 +177,19 @@ bloqueada, ninguém consiga ligar o modo avião, e **avisar por SMS** quando est
 2. Cole o token no app, mande qualquer mensagem ao seu bot e toque em **Detectar chat ID**.
 3. **Testar** → o bot deve mandar a lista de comandos.
 
+**Mais administradores:** separe vários chat IDs por vírgula no app, ou faça pelo próprio bot, sem abrir o
+app: a outra pessoa manda qualquer mensagem ao bot; ele não responde a ela, mas avisa os administradores
+com o chat ID dela e um botão **✅ Autorizar como admin** (equivale a `admin add tg <chat ID>`).
+Não é possível remover o último administrador do Telegram. Toda mudança é avisada aos demais admins.
+
 ### SMS
 
-Defina um **PIN** (≥ 4 caracteres, sem espaços) e um **número de confiança** (de alguém da família ou
-seu segundo número). De qualquer celular, envie `PIN local` para o número do aparelho.
+Defina um **PIN** (≥ 4 caracteres, sem espaços) e um ou mais **números de administrador**, separados por
+vírgula (de alguém da família ou seu segundo número). De qualquer celular, envie `PIN local` para o número
+do aparelho. Os números da lista recebem os alertas por SMS (offline, troca de chip, modo furto).
+
+Também dá para gerenciar por SMS: `PIN admin add sms +5511999999999`, `PIN admin del sms +55…`,
+`PIN admin add tg <chat ID>` ou `PIN admins`. `PIN admin add sms` sem número adiciona quem mandou.
 
 ### Shizuku (recomendado para quem não tem root)
 
@@ -249,9 +279,28 @@ build de release usa **R8** (minify + shrink), então o APK fica em ~2,3 MB mesm
 
 Build local: `./gradlew assembleRelease` (precisa do Android SDK).
 
+
+#### Notificações organizadas em supergrupo (um tópico por app)
+
+Para não misturar as notificações com os comandos no chat dos administradores:
+
+1. Crie um grupo no Telegram, ative os **Tópicos** (Editar grupo → Tópicos) e adicione o bot como
+   **administrador** (com "Gerenciar tópicos", se quiser a criação automática).
+2. No grupo, envie `/grupo`. A partir daí as notificações vão para lá.
+3. Crie um tópico por app (ou para um grupo de apps) e, **dentro do tópico**, envie
+   `/topico whatsapp` – aceita o nome do app ou o pacote, e vários separados por vírgula
+   (`/topico com.whatsapp, com.whatsapp.w4b`). De fora do tópico: `topico <ID do tópico> <app>`.
+4. Opcional: `/topico auto on` – o bot cria sozinho um tópico com o nome de cada app novo.
+
+Apps sem tópico próprio vão para o tópico **Geral** (ou o definido com `/topico padrao` dentro de um
+tópico). `/topicos` lista tudo; `topico del <app>` desfaz; `grupo off` volta a mandar para os admins.
+Só os administradores (cujo ID de usuário está na lista de chat IDs) podem dar comandos no grupo; os
+demais membros veem as notificações, mas são ignorados pelo bot.
+
 ## Segurança
 
-- O bot só executa comandos do chat ID configurado; os demais são ignorados.
+- O bot só executa comandos dos chat IDs de administrador; os demais são ignorados (os admins são avisados).
+- Comandos por SMS sempre exigem o PIN, mesmo vindos de um número de administrador (número de remetente pode ser falsificado).
 - Comandos por SMS exigem o PIN; `apagar` exige o PIN de novo.
 - A tela de configurações pede a senha/biometria do aparelho.
 - O token fica no armazenamento privado do app.

@@ -53,6 +53,8 @@ class GuardService : Service() {
         const val EXTRA_PATH = "path"
         const val EXTRA_TEXT = "text"
         const val EXTRA_CAPTION = "caption"
+        const val EXTRA_PKG = "pkg"
+        const val EXTRA_LABEL = "label"
 
         private const val CHANNEL = "guard"
         private const val NOTIF_ID = 1
@@ -114,7 +116,7 @@ class GuardService : Service() {
             ACTION_EXEC -> {
                 val cmd = intent.getStringExtra(EXTRA_CMD) ?: return START_STICKY
                 val from = intent.getStringExtra(EXTRA_SMS_FROM)
-                val reply = if (from != null) SmsReply(from) else TgReply()
+                val reply = if (from != null) SmsReply(from) else TgReply(null)
                 pool.execute {
                     withWakeLock {
                         // Todo comando recebido por SMS fica registrado também no Telegram.
@@ -134,7 +136,11 @@ class GuardService : Service() {
             }
             ACTION_INTRUDER -> pool.execute { withWakeLock { onIntruder() } }
             ACTION_ALERT -> intent.getStringExtra(EXTRA_TEXT)?.let { t -> pool.execute { alert(t, t) } }
-            ACTION_NOTIFY -> intent.getStringExtra(EXTRA_TEXT)?.let { t -> pool.execute { forwardNotification(t) } }
+            ACTION_NOTIFY -> intent.getStringExtra(EXTRA_TEXT)?.let { t ->
+                val pkg = intent.getStringExtra(EXTRA_PKG)
+                val label = intent.getStringExtra(EXTRA_LABEL)
+                pool.execute { forwardNotification(t, pkg, label) }
+            }
             ACTION_TERMUX_RESULT -> {
                 val t = intent.getStringExtra(EXTRA_TEXT) ?: "(sem saída)"
                 pool.execute { tg(t) }
@@ -229,9 +235,10 @@ class GuardService : Service() {
                     Thread.sleep(15_000)
                     continue
                 }
-                if (prefs.commandsSetFor != token) {
+                val menuKey = token + "#" + Commands.MENU.hashCode()
+                if (prefs.commandsSetFor != menuKey) {
                     Telegram.setCommands(token, Commands.MENU)
-                    prefs.commandsSetFor = token
+                    prefs.commandsSetFor = menuKey
                 }
                 val updates = Telegram.getUpdates(token, prefs.tgOffset, 50)
                 backoff = 5_000L
@@ -242,27 +249,51 @@ class GuardService : Service() {
                     u.optJSONObject("callback_query")?.let { cq ->
                         // Toque num botão inline: o "data" do botão é o próprio comando.
                         runCatching { Telegram.answerCallback(token, cq.getString("id")) }
-                        val chat = cq.optJSONObject("message")?.optJSONObject("chat")?.optLong("id")?.toString()
+                        val m = cq.optJSONObject("message")
+                        val chat = m?.optJSONObject("chat")?.optLong("id")?.toString()
+                        val user = cq.optJSONObject("from")?.optLong("id")?.toString()
                         val data = cq.optString("data")
-                        if (chat != null && chat == prefs.chatId && data.isNotBlank()) {
-                            pool.execute { withWakeLock { commands.handle(data, TgReply()) } }
+                        // No privado: o chat é o admin. Em grupo: quem tocou precisa ser admin.
+                        val allowed = chat != null && (prefs.isAdminChat(chat) || (user != null && prefs.isAdminChat(user)))
+                        if (allowed && data.isNotBlank()) {
+                            val reply = TgReply(chat, topicOf(m), m?.optJSONObject("chat")?.optBoolean("is_forum") == true)
+                            pool.execute { withWakeLock { commands.handle(data, reply) } }
                         }
                     }
                     val msg = u.optJSONObject("message") ?: continue
-                    val chat = msg.getJSONObject("chat").getLong("id").toString()
+                    val chatObj = msg.getJSONObject("chat")
+                    val chat = chatObj.getLong("id").toString()
                     val text = msg.optString("text", "").trim()
-                    if (prefs.chatId.isBlank()) {
+                    if (chatObj.optString("type") != "private") {
+                        // Grupo/supergrupo: só obedece a mensagens de quem é administrador.
+                        val user = msg.optJSONObject("from")?.optLong("id")?.toString() ?: continue
+                        if (!prefs.isAdminChat(user)) continue
+                        val reply = TgReply(chat, topicOf(msg), chatObj.optBoolean("is_forum"))
+                        msg.optJSONObject("forum_topic_created")?.let { t ->
+                            if (chat == prefs.notifGroup) {
+                                pool.execute {
+                                    reply.text("📂 Tópico \"${t.optString("name")}\" criado. Para mandar as notificações de um " +
+                                        "app para cá, envie aqui: /topico <app ou pacote> (ex.: /topico whatsapp)")
+                                }
+                            }
+                        }
+                        if (text.isEmpty()) continue
+                        pool.execute { withWakeLock { commands.handle(text, reply) } }
+                        continue
+                    }
+                    if (prefs.chatIds.isEmpty()) {
                         runCatching {
                             Telegram.sendMessage(token, chat, "Seu chat ID é: $chat\nCole esse número no app Loc My Phone.")
                         }
                         continue
                     }
-                    if (chat != prefs.chatId) {
+                    if (!prefs.isAdminChat(chat)) {
                         Log.w(TAG, "Mensagem ignorada de chat não autorizado $chat")
+                        notifyUnknownChat(chat, msg)
                         continue
                     }
                     if (text.isEmpty()) continue
-                    pool.execute { withWakeLock { commands.handle(text, TgReply()) } }
+                    pool.execute { withWakeLock { commands.handle(text, TgReply(chat, null, false)) } }
                 }
             } catch (e: InterruptedException) {
                 return
@@ -278,9 +309,58 @@ class GuardService : Service() {
         }
     }
 
-    /** Envia ao Telegram; se falhar, guarda para reenviar quando a internet voltar. */
-    private fun deliver(action: () -> Unit): Boolean {
-        if (!prefs.telegramReady) return false
+    /** ID do tópico de uma mensagem de supergrupo com tópicos (null fora de tópico). */
+    private fun topicOf(msg: org.json.JSONObject?): Long? =
+        if (msg != null && msg.optBoolean("is_topic_message")) msg.optLong("message_thread_id").takeIf { it > 0 } else null
+
+    /** Chats que já foram avisados aos admins (evita repetir o aviso a cada mensagem). */
+    private val unknownChats = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    /**
+     * Alguém que não é administrador escreveu ao bot: não responde a ele (o bot continua
+     * "mudo" para estranhos), mas avisa os administradores com um botão para autorizar.
+     */
+    private fun notifyUnknownChat(chat: String, msg: org.json.JSONObject) {
+        if (!unknownChats.add(chat) || unknownChats.size > 50) return
+        val from = msg.optJSONObject("from")
+        val name = listOfNotNull(
+            from?.optString("first_name")?.takeIf { it.isNotBlank() },
+            from?.optString("last_name")?.takeIf { it.isNotBlank() },
+        ).joinToString(" ").ifBlank { "Sem nome" }
+        val user = from?.optString("username")?.takeIf { it.isNotBlank() }?.let { " (@$it)" } ?: ""
+        val kb = Telegram.inlineKeyboard(listOf(listOf("✅ Autorizar como admin" to "admin add tg $chat")))
+        tg("👤 $name$user (chat ID $chat) escreveu ao bot, mas não é administrador.\n" +
+            "Para autorizar: admin add tg $chat", kb)
+    }
+
+    /** [to] = um chat específico; null = todos os administradores. */
+    private fun targets(to: String?): List<String> = if (to != null) listOf(to) else prefs.chatIds
+
+    /**
+     * Envia ao Telegram para cada destino; se a internet falhar, guarda o que faltou para
+     * reenviar quando ela voltar. [after] roda depois que todos receberam.
+     */
+    private fun deliver(to: String?, after: () -> Unit = {}, send: (String) -> Unit): Boolean {
+        if (prefs.botToken.isBlank()) return false
+        val pending = targets(to).toMutableList()
+        if (pending.isEmpty()) return false
+        val action: () -> Unit = {
+            synchronized(pending) {
+                val it = pending.iterator()
+                while (it.hasNext()) {
+                    val chat = it.next()
+                    try {
+                        send(chat)
+                    } catch (e: Telegram.ApiException) {
+                        // 400/403: chat inválido ou bot bloqueado – não adianta repetir.
+                        if (e.code != 400 && e.code != 403) throw e
+                        Log.w(TAG, "Telegram recusou o chat $chat: ${e.message}")
+                    }
+                    it.remove()
+                }
+            }
+            after()
+        }
         return try {
             action()
             true
@@ -302,19 +382,17 @@ class GuardService : Service() {
         }
     }
 
-    fun tg(text: String, markup: String? = null): Boolean =
-        deliver { Telegram.sendMessage(prefs.botToken, prefs.chatId, text, markup) }
+    fun tg(text: String, markup: String? = null, to: String? = null, thread: Long? = null): Boolean =
+        deliver(to) { Telegram.sendMessage(prefs.botToken, it, text, markup, thread) }
 
-    fun tgPhoto(bytes: ByteArray, caption: String, markup: String? = null): Boolean =
-        deliver { Telegram.sendPhoto(prefs.botToken, prefs.chatId, bytes, "tela.jpg", caption, markup) }
+    fun tgPhoto(bytes: ByteArray, caption: String, markup: String? = null, to: String? = null, thread: Long? = null): Boolean =
+        deliver(to) { Telegram.sendPhoto(prefs.botToken, it, bytes, "tela.jpg", caption, markup, thread) }
 
-    fun tgLocation(l: Location): Boolean =
-        deliver { Telegram.sendLocation(prefs.botToken, prefs.chatId, l.latitude, l.longitude) }
+    fun tgLocation(l: Location, to: String? = null, thread: Long? = null): Boolean =
+        deliver(to) { Telegram.sendLocation(prefs.botToken, it, l.latitude, l.longitude, thread) }
 
-    fun sendPhoto(f: File, caption: String): Boolean = deliver {
-        Telegram.sendPhoto(prefs.botToken, prefs.chatId, f, caption, Commands.ALERT_KB)
-        f.delete()
-    }
+    fun sendPhoto(f: File, caption: String): Boolean =
+        deliver(null, after = { f.delete() }) { Telegram.sendPhoto(prefs.botToken, it, f, caption, Commands.ALERT_KB) }
 
     /** Envia um arquivo ao Telegram (fica na fila se offline). Apaga o arquivo após o envio. */
     fun tgFile(
@@ -327,39 +405,99 @@ class GuardService : Service() {
         markup: String? = null,
         extra: Map<String, String> = emptyMap(),
         deleteAfter: Boolean = true,
-    ): Boolean = deliver {
-        Telegram.sendMedia(prefs.botToken, prefs.chatId, method, field, file, filename, contentType, caption, markup, extra)
-        if (deleteAfter) file.delete()
+        to: String? = null,
+        thread: Long? = null,
+    ): Boolean = deliver(to, after = { if (deleteAfter) file.delete() }) {
+        val ex = if (thread != null) extra + ("message_thread_id" to thread.toString()) else extra
+        Telegram.sendMedia(prefs.botToken, it, method, field, file, filename, contentType, caption, markup, ex)
     }
 
-    /** Encaminha uma notificação do aparelho para o canal do Telegram. */
-    fun forwardNotification(text: String) {
-        if (prefs.forwardNotifications) tg(text)
+    /**
+     * Encaminha uma notificação do aparelho. Com o supergrupo configurado, vai para o tópico
+     * do app (ou o tópico padrão); sem ele, vai para os administradores, como antes.
+     */
+    fun forwardNotification(text: String, pkg: String?, label: String?) {
+        if (!prefs.forwardNotifications) return
+        val group = prefs.notifGroup
+        if (group.isBlank()) {
+            tg(text)
+            return
+        }
+        val topic = pkg?.let { topicForApp(group, it, label ?: it) } ?: prefs.notifDefaultTopic
+        deliver(group) { chat ->
+            val thread = topic.takeIf { it > 0 }
+            try {
+                Telegram.sendMessage(prefs.botToken, chat, text, null, thread)
+            } catch (e: Telegram.ApiException) {
+                // Tópico apagado/fechado: manda no tópico Geral para não perder a notificação.
+                if (thread == null || e.code != 400) throw e
+                Telegram.sendMessage(prefs.botToken, chat, "$text\n\n⚠️ Tópico $thread indisponível (${e.message}).")
+            }
+        }
     }
 
-    /** Alerta automático: Telegram se der; senão SMS ao número de confiança. */
+    /** Avisos de falha da criação automática já dados (para não repetir a cada notificação). */
+    @Volatile private var autoTopicWarned = false
+
+    private fun topicForApp(group: String, pkg: String, label: String): Long? {
+        prefs.notifTopics[pkg]?.let { return it }
+        if (!prefs.notifAutoTopic) return null
+        synchronized(this) {
+            prefs.notifTopics[pkg]?.let { return it }
+            return try {
+                val id = Telegram.createForumTopic(prefs.botToken, group, label)
+                prefs.setTopic(pkg, id)
+                id
+            } catch (e: Exception) {
+                if (e is Telegram.ApiException && !autoTopicWarned) {
+                    autoTopicWarned = true
+                    tg("⚠️ Não consegui criar o tópico para $label: ${e.message}\n" +
+                        "O bot precisa ser administrador do grupo com a permissão \"Gerenciar tópicos\". " +
+                        "As notificações vão para o tópico padrão até lá.")
+                }
+                null
+            }
+        }
+    }
+
+    /** Alerta automático: Telegram (todos os admins) se der; senão SMS aos números de admin. */
     fun alert(tgText: String, smsText: String) {
         val sent = tg(tgText, Commands.ALERT_KB) // se falhar, fica na fila para quando a internet voltar
-        if (!sent && prefs.trustedNumber.isNotBlank()) Sms.send(this, prefs.trustedNumber, smsText)
+        if (!sent) smsAdmins(smsText)
     }
+
+    fun smsAdmins(text: String) = prefs.trustedNumbers.forEach { Sms.send(this, it, text) }
 
     interface Reply {
         val isSms: Boolean
         /** Telegram: "tg"; SMS: número de quem mandou. */
         val tag: String
+        /** Chat do Telegram que pediu (null = todos os admins, ex.: comando por SMS). */
+        val tgChat: String?
+        /** Tópico do supergrupo onde o comando foi enviado (null = fora de tópico). */
+        val tgThread: Long? get() = null
+        /** Se o comando veio de um supergrupo com tópicos ativados. */
+        val tgForum: Boolean get() = false
         fun text(s: String, markup: String? = null)
         fun photo(jpeg: ByteArray, caption: String, markup: String? = null)
         fun location(l: Location?)
     }
 
-    inner class TgReply : Reply {
+    /**
+     * Resposta no Telegram para quem pediu ([chat]; null = todos os administradores),
+     * no mesmo tópico ([thread]) quando o comando veio de dentro de um tópico de grupo.
+     */
+    inner class TgReply(private val chat: String?, private val thread: Long? = null, forum: Boolean = false) : Reply {
         override val isSms = false
         override val tag = "tg"
-        override fun text(s: String, markup: String?) { tg(s, markup) }
-        override fun photo(jpeg: ByteArray, caption: String, markup: String?) { tgPhoto(jpeg, caption, markup) }
+        override val tgChat = chat
+        override val tgThread = thread
+        override val tgForum = forum
+        override fun text(s: String, markup: String?) { tg(s, markup, chat, thread) }
+        override fun photo(jpeg: ByteArray, caption: String, markup: String?) { tgPhoto(jpeg, caption, markup, chat, thread) }
         override fun location(l: Location?) {
-            if (l != null) tgLocation(l)
-            tg(Locator.describe(l, sms = false) + "\n🔋 " + Device.battery(this@GuardService), Commands.ALERT_KB)
+            if (l != null) tgLocation(l, chat, thread)
+            tg(Locator.describe(l, sms = false) + "\n🔋 " + Device.battery(this@GuardService), Commands.ALERT_KB, chat, thread)
         }
     }
 
@@ -371,6 +509,7 @@ class GuardService : Service() {
     inner class SmsReply(private val number: String) : Reply {
         override val isSms = true
         override val tag = number
+        override val tgChat: String? = null
         override fun text(s: String, markup: String?) {
             Sms.send(this@GuardService, number, s)
             tg("↪️ Resposta por SMS para $number:\n$s")
@@ -384,6 +523,30 @@ class GuardService : Service() {
             if (l != null) tgLocation(l)
             tg("📍 Localização pedida por SMS de $number\n" + Locator.describe(l, sms = false))
         }
+    }
+
+    // ---------------------------------------------------------------- histórico de localização
+
+    /** Manda o trajeto gravado offline que ainda não foi enviado (quando a internet volta). */
+    @Synchronized
+    fun sendPendingTrail() {
+        val pts = LocHistory.unreported(this)
+        if (pts.isEmpty()) return
+        if (sendTrail(pts, "🗺 Trajeto gravado enquanto o aparelho estava sem internet", null)) {
+            LocHistory.markReported(this, pts)
+        }
+    }
+
+    /** Mensagem com botão(ões) que abrem a página do mapa com os pontos no fragmento (#) do link. */
+    fun sendTrail(pts: List<LocHistory.Point>, title: String, to: String?, thread: Long? = null): Boolean {
+        val links = LocHistory.links(prefs.mapPageUrl, pts)
+        if (links.isEmpty()) return false
+        val shown = links.takeLast(8) // no máximo 8 botões; os mais recentes
+        val buttons = shown.mapIndexed { i, url ->
+            (if (shown.size == 1) "🗺 Abrir trajeto no mapa" else "🗺 Trajeto parte ${i + 1}/${shown.size}") to url
+        }
+        val extra = if (links.size > shown.size) "\n(só as partes mais recentes; ${links.size - shown.size} mais antigas omitidas)" else ""
+        return tg("$title\n${LocHistory.describe(pts)}$extra", Telegram.urlKeyboard(buttons), to, thread)
     }
 
     // ---------------------------------------------------------------- modo furto e rastreamento
@@ -453,13 +616,19 @@ class GuardService : Service() {
                 val online = Device.online(this)
                 val header = if (prefs.stolen) "🚨 Modo furto" else "⏱ Rastreamento"
                 if (online) {
+                    sendPendingTrail()
                     if (loc != null) tgLocation(loc)
-                    tg("$header\n" + Locator.describe(loc, sms = false) +
+                    val sent = tg("$header\n" + Locator.describe(loc, sms = false) +
                         "\n🔋 ${Device.battery(this)} | 🌐 ${Device.networkName(this)}")
+                    // Rede "conectada" mas sem tráfego de verdade (ex.: dados ligados sem crédito):
+                    // a mensagem ficou na fila, então a posição também vai para o histórico.
+                    if (!sent && loc != null) LocHistory.add(this, loc)
                 } else {
-                    // Offline: manda por SMS (com intervalo mínimo para não gastar crédito).
+                    // Offline: guarda no histórico (vira um trajeto no mapa quando a internet voltar)
+                    if (loc != null) LocHistory.add(this, loc)
+                    // e manda por SMS (com intervalo mínimo para não gastar crédito).
                     val to = buildSet {
-                        if (prefs.stolen && prefs.trustedNumber.isNotBlank()) add(prefs.trustedNumber)
+                        if (prefs.stolen) addAll(prefs.trustedNumbers)
                         if (prefs.trackIntervalMin > 0 && prefs.trackSmsTo.isNotBlank()) add(prefs.trackSmsTo)
                     }
                     val now = System.currentTimeMillis()
@@ -574,6 +743,7 @@ class GuardService : Service() {
                 pool.execute {
                     Thread.sleep(3_000)
                     flushOutbox()
+                    if (Device.online(this@GuardService)) sendPendingTrail()
                     if (prefs.stolen) {
                         val loc = Locator.current(this@GuardService, 30_000)
                         if (loc != null) tgLocation(loc)
@@ -606,10 +776,7 @@ class GuardService : Service() {
                     alert("⚠️ Chip (SIM) TROCADO! Novo chip: $desc",
                         "LocMyPhone: chip trocado. Novo: $desc")
                     // Este SMS sai pelo chip novo: o número do remetente revela o chip do ladrão.
-                    if (prefs.trustedNumber.isNotBlank()) {
-                        Sms.send(this, prefs.trustedNumber,
-                            "LocMyPhone: este SMS foi enviado pelo NOVO chip colocado no seu aparelho ($desc).")
-                    }
+                    smsAdmins("LocMyPhone: este SMS foi enviado pelo NOVO chip colocado no seu aparelho ($desc).")
                 }
                 if (prefs.autoStolenSim && !prefs.stolen) enterStolen("troca de SIM")
             }

@@ -32,6 +32,8 @@ class Commands(private val svc: GuardService) {
             foto [frente|tras] [flash] – foto da câmera
             audio [seg] – grava o microfone (padrão 15s)
             notificacoes on|off – espelha as notificações no Telegram
+            ignorar <app> [, app2] – para de encaminhar as notificações do app
+            designorar <app> · ignorados – volta a encaminhar / lista
             remover – remove já os apps sensíveis configurados
             apagar <PIN> – APAGA O APARELHO (irreversível)
 
@@ -99,6 +101,7 @@ class Commands(private val svc: GuardService) {
             "admins" to "Ver/adicionar/remover administradores",
             "grupo" to "Usar este grupo para as notificações",
             "topico" to "Mandar as notificações de um app para este tópico",
+            "ignorados" to "Apps com notificações ignoradas",
             "topicos" to "Listar os tópicos de notificação",
             "ajuda" to "Lista de comandos",
         )
@@ -340,6 +343,16 @@ class Commands(private val svc: GuardService) {
 
             "grupo", "group", "supergrupo" -> doGroup(r, argN)
 
+            "ignorar", "ignore", "bloquearapp", "mutar" -> {
+                val w = argN.substringBefore(' ')
+                if (w in setOf("del", "remover", "rm", "tirar")) doIgnore(r, arg.substringAfter(' ', ""), false)
+                else doIgnore(r, arg, true)
+            }
+
+            "designorar", "unignore", "reativar", "desbloquearapp", "desmutar" -> doIgnore(r, arg, false)
+
+            "ignorados", "ignorados_lista" -> r.text(ignoredList())
+
             "topico", "topic", "topicos", "topics" ->
                 if (cmd == "topicos" || cmd == "topics") r.text(topicList()) else doTopic(r, arg)
 
@@ -492,6 +505,45 @@ class Commands(private val svc: GuardService) {
         sec % 86400 == 0L -> "${sec / 86400} d"
         sec % 3600 == 0L -> "${sec / 3600} h"
         else -> "${sec / 60} min"
+    }
+
+    // ------------------------------------------------------------ notificações ignoradas
+
+    private fun ignoredList(): String {
+        val ign = prefs.notifIgnored
+        val recent = prefs.recentNotifApps.filter { it !in ign }.take(10)
+        return buildString {
+            append("🔕 Notificações ignoradas (${ign.size}):")
+            if (ign.isEmpty()) append(" nenhuma")
+            ign.forEach { append("\n• ").append(appLabel(it)).append(" (").append(it).append(")") }
+            if (recent.isNotEmpty()) {
+                append("\n\nNotificaram por último: ")
+                append(recent.joinToString(", ") { "${appLabel(it)} ($it)" })
+            }
+            append("\n\nUse: ignorar <app> · designorar <app>")
+        }
+    }
+
+    private fun doIgnore(r: GuardService.Reply, text: String, add: Boolean) {
+        if (text.isBlank()) return r.text(ignoredList())
+        val (pkgs, errors) = resolveApps(text)
+        val changed = if (add) prefs.ignoreApps(pkgs) else prefs.unignoreApps(pkgs)
+        val same = pkgs - changed.toSet()
+        val msg = buildString {
+            if (changed.isNotEmpty()) {
+                append(if (add) "🔕 Não vou mais encaminhar as notificações de: " else "🔔 Voltando a encaminhar: ")
+                append(changed.joinToString(", ") { appLabel(it) })
+            }
+            if (same.isNotEmpty()) {
+                append(if (add) "\nJá estavam ignorados: " else "\nNão estavam ignorados: ")
+                append(same.joinToString(", ") { appLabel(it) })
+            }
+            errors.forEach { append("\n⚠️ ").append(it) }
+        }.trim().ifEmpty { "Nada mudou." }
+        // Botão para desfazer (quando cabe no limite de 64 bytes do Telegram).
+        val undo = changed.singleOrNull()?.let { (if (add) "designorar " else "ignorar ") + it }?.takeIf { it.length <= 64 }
+        if (undo != null && !r.isSms) r.text(msg, Telegram.inlineKeyboard(listOf(listOf("↩️ Desfazer" to undo))))
+        else r.text(msg)
     }
 
     // ------------------------------------------------------------ supergrupo e tópicos

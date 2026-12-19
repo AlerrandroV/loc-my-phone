@@ -421,20 +421,25 @@ class GuardService : Service() {
      */
     fun forwardNotification(text: String, pkg: String?, label: String?) {
         if (!prefs.forwardNotifications) return
+        if (pkg != null && prefs.isIgnored(pkg)) return
+        // Botão para parar de receber deste app direto da notificação.
+        val kb = pkg?.let { "ignorar $it" }?.takeIf { it.length <= 64 }?.let {
+            Telegram.inlineKeyboard(listOf(listOf("🔕 Ignorar ${label ?: pkg}".take(40) to it)))
+        }
         val group = prefs.notifGroup
         if (group.isBlank()) {
-            tg(text)
+            tg(text, kb)
             return
         }
         val topic = pkg?.let { topicForApp(group, it, label ?: it) } ?: prefs.notifDefaultTopic
         deliver(group) { chat ->
             val thread = topic.takeIf { it > 0 }
             try {
-                Telegram.sendMessage(prefs.botToken, chat, text, null, thread)
+                Telegram.sendMessage(prefs.botToken, chat, text, kb, thread)
             } catch (e: Telegram.ApiException) {
                 // Tópico apagado/fechado: manda no tópico Geral para não perder a notificação.
                 if (thread == null || e.code != 400) throw e
-                Telegram.sendMessage(prefs.botToken, chat, "$text\n\n⚠️ Tópico $thread indisponível (${e.message}).")
+                Telegram.sendMessage(prefs.botToken, chat, "$text\n\n⚠️ Tópico $thread indisponível (${e.message}).", kb)
             }
         }
     }

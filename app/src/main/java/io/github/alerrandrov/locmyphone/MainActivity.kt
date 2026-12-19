@@ -69,6 +69,9 @@ class MainActivity : ComponentActivity() {
     private var defaultTopic by mutableStateOf("")
     private var topicMap by mutableStateOf<Map<String, Long>>(emptyMap())
     private var showTopicDialog by mutableStateOf(false)
+    private var ignoredApps by mutableStateOf<List<String>>(emptyList())
+    /** Para que o seletor de apps está aberto: remover no furto ou ignorar notificações. */
+    private var pickerForIgnore by mutableStateOf(false)
 
     private var busy by mutableStateOf<String?>(null)
     private var info by mutableStateOf<Pair<String, String>?>(null)
@@ -135,6 +138,7 @@ class MainActivity : ComponentActivity() {
         if (notifGroup == loadedGroup) notifGroup = prefs.notifGroup
         loadedChat = prefs.chatId; loadedTrusted = prefs.trustedNumber; loadedGroup = prefs.notifGroup
         topicMap = prefs.notifTopics
+        ignoredApps = prefs.notifIgnored
     }
 
     private fun loadFromPrefs() {
@@ -158,6 +162,7 @@ class MainActivity : ComponentActivity() {
         autoTopic = prefs.notifAutoTopic
         defaultTopic = prefs.notifDefaultTopic.takeIf { it > 0 }?.toString() ?: ""
         topicMap = prefs.notifTopics
+        ignoredApps = prefs.notifIgnored
         loadedChat = chat; loadedTrusted = trusted; loadedGroup = notifGroup
     }
 
@@ -403,6 +408,29 @@ class MainActivity : ComponentActivity() {
         Text(
             "Exige conceder “acesso a notificações” (botão abaixo ou via Shizuku). Para separar por app em " +
                 "tópicos de um supergrupo, veja a seção abaixo.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text("Apps ignorados (notificações não são encaminhadas)", style = MaterialTheme.typography.titleSmall)
+        if (ignoredApps.isEmpty()) {
+            Text("Nenhum.", style = MaterialTheme.typography.bodyMedium)
+        } else {
+            ignoredApps.forEach { pkg ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(AppRemover.label(this@MainActivity, pkg), style = MaterialTheme.typography.bodyMedium)
+                        Text(pkg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                    }
+                    IconButton(onClick = { prefs.unignoreApps(listOf(pkg)); ignoredApps = prefs.notifIgnored }) {
+                        Icon(Icons.Filled.Delete, "Voltar a encaminhar")
+                    }
+                }
+            }
+        }
+        OutlinedButton(onClick = { openPicker(forIgnore = true) }) {
+            Icon(Icons.Filled.NotificationsOff, null); Spacer(Modifier.width(6.dp)); Text("Ignorar apps…")
+        }
+        Text(
+            "Dica: cada notificação no Telegram tem o botão “🔕 Ignorar”, e há os comandos ignorar/designorar.",
             style = MaterialTheme.typography.bodySmall,
         )
         SaveButton()
@@ -683,10 +711,14 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AppPickerDialog() {
         val apps = pickerApps
-        val selected = remember { mutableStateListOf<String>().apply { addAll(wipeSelection) } }
+        val forIgnore = pickerForIgnore
+        val recent = remember { prefs.recentNotifApps.toSet() }
+        val selected = remember {
+            mutableStateListOf<String>().apply { addAll(if (forIgnore) prefs.notifIgnored else wipeSelection) }
+        }
         AlertDialog(
             onDismissRequest = { showPicker = false },
-            title = { Text("Apps a remover no furto") },
+            title = { Text(if (forIgnore) "Ignorar notificações de…" else "Apps a remover no furto") },
             text = {
                 if (apps == null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -706,7 +738,10 @@ class MainActivity : ComponentActivity() {
                                 })
                                 Spacer(Modifier.width(4.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(name, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        name + if (forIgnore && pkg in recent) " · notificou recentemente" else "",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
                                     Text(pkg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
                                 }
                             }
@@ -718,7 +753,16 @@ class MainActivity : ComponentActivity() {
                 TextButton(
                     enabled = apps != null,
                     onClick = {
-                        wipeSelection.clear(); wipeSelection.addAll(selected); showPicker = false
+                        if (forIgnore) {
+                            // Aplica na hora (como os comandos do bot), sem depender do "Salvar".
+                            val now = prefs.notifIgnored
+                            prefs.unignoreApps(now - selected.toSet())
+                            prefs.ignoreApps(selected.toList())
+                            ignoredApps = prefs.notifIgnored
+                        } else {
+                            wipeSelection.clear(); wipeSelection.addAll(selected)
+                        }
+                        showPicker = false
                     },
                 ) { Text("OK") }
             },
@@ -853,9 +897,12 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
-    private fun openPicker() {
+    private fun openPicker(forIgnore: Boolean = false) {
+        pickerForIgnore = forIgnore
         showPicker = true
-        loadApps()
+        // Para ignorar: primeiro os que notificaram por último e os já ignorados (inclui apps
+        // sem ícone na tela inicial, como serviços do sistema).
+        loadApps(if (forIgnore) (prefs.recentNotifApps + prefs.notifIgnored).distinct() else emptyList())
     }
 
     private fun openTopicDialog() {
@@ -940,17 +987,19 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
-    private fun loadApps() {
+    /** [first]: pacotes que aparecem no topo da lista, na ordem dada. */
+    private fun loadApps(first: List<String> = emptyList()) {
         pickerApps = null
         Thread {
             val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val apps = runCatching { packageManager.queryIntentActivities(launch, 0) }.getOrNull().orEmpty()
+            val launcher = runCatching { packageManager.queryIntentActivities(launch, 0) }.getOrNull().orEmpty()
                 .map { it.activityInfo.packageName }
                 .toSortedSet()
-                .filter { it != packageName }
+                .filter { it != packageName && it !in first }
                 .map { it to AppRemover.label(this, it) }
                 .sortedBy { it.second.lowercase() }
-            runOnUiThread { pickerApps = apps }
+            val top = first.filter { it != packageName }.map { it to AppRemover.label(this, it) }
+            runOnUiThread { pickerApps = top + launcher }
         }.start()
     }
 

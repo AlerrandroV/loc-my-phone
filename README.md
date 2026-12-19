@@ -292,6 +292,14 @@ build de release usa **R8** (minify + shrink), então o APK fica em ~2,3 MB mesm
 Build local: `./gradlew assembleRelease` (precisa do Android SDK).
 
 
+#### Ignorar notificações de certos apps
+
+- No Telegram, cada notificação encaminhada tem o botão **🔕 Ignorar**, com **↩️ Desfazer** na resposta.
+- Comandos: `ignorar whatsapp, instagram` (nome do app ou pacote), `designorar <app>`, `ignorados`
+  (lista os ignorados e os apps que notificaram por último). Também funcionam por SMS (`PIN ignorar …`).
+- No app, seção **Notificações → Ignorar apps…**: a lista começa pelos apps que notificaram por último
+  (inclui serviços do sistema sem ícone).
+
 #### Notificações organizadas em supergrupo (um tópico por app)
 
 Tudo isso também pode ser feito pelo app, na seção **Supergrupo de notificações**: detectar o grupo,

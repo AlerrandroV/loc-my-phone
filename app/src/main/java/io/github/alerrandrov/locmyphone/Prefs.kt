@@ -141,6 +141,41 @@ class Prefs(ctx: Context) {
     val wipeAppList: List<String>
         get() = wipeApps.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
+    // Apps cujas notificações não são encaminhadas
+    private var notifIgnoredRaw: String get() = str("notif_ignored"); set(v) { putStr("notif_ignored", v) }
+    val notifIgnored: List<String>
+        get() = notifIgnoredRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
+    fun isIgnored(pkg: String) = pkg in notifIgnored
+
+    /** Retorna os que entraram (os que já estavam ficam de fora). */
+    @Synchronized
+    fun ignoreApps(pkgs: Collection<String>): List<String> {
+        val cur = notifIgnored
+        val added = pkgs.filter { it !in cur }.distinct()
+        if (added.isNotEmpty()) notifIgnoredRaw = (cur + added).joinToString(",")
+        return added
+    }
+
+    @Synchronized
+    fun unignoreApps(pkgs: Collection<String>): List<String> {
+        val cur = notifIgnored
+        val removed = pkgs.filter { it in cur }.distinct()
+        if (removed.isNotEmpty()) notifIgnoredRaw = (cur - removed.toSet()).joinToString(",")
+        return removed
+    }
+
+    /** Últimos apps que mostraram notificação (mais recente primeiro), para facilitar a escolha. */
+    val recentNotifApps: List<String>
+        get() = str("notif_recent").split(',').filter { it.isNotEmpty() }
+
+    @Synchronized
+    fun noteNotifApp(pkg: String) {
+        val cur = recentNotifApps
+        if (cur.firstOrNull() == pkg) return
+        putStr("notif_recent", (listOf(pkg) + (cur - pkg)).take(30).joinToString(","))
+    }
+
     // Supergrupo de notificações (um tópico por app)
     /** Chat ID do supergrupo que recebe as notificações; vazio = vão para os administradores. */
     var notifGroup: String get() = str("notif_group"); set(v) { putStr("notif_group", v.trim()) }

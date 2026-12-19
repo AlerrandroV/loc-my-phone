@@ -210,7 +210,9 @@ contato do Telegram). Ou faça pelo próprio bot, sem abrir o
 app: a outra pessoa manda qualquer mensagem ao bot; ele não responde a ela, mas avisa os administradores
 com o chat ID dela e um botão **✅ Autorizar como admin** (equivale a `admin add tg <chat ID>`). Cada
 administrador pode ter um nome: `admin add tg 12345 Pai`, `admin add sms +5511... Esposa`; `admins` lista
-todos por nome. No app, os administradores de SMS ficam na seção *SMS*, cada um com nome e botão de remover.
+todos por nome. No app, os administradores de SMS ficam na seção *SMS*, cada um com nome e botão de remover. Dá
+para puxar um número **da agenda** (botão *Da agenda*) e **editar** qualquer administrador (lápis) para
+trocar o nome ou o número/chat ID — útil quando o contato está salvo com um nome diferente do que você quer.
 Não é possível remover o último administrador do Telegram. Toda mudança é avisada aos demais admins.
 
 ### SMS

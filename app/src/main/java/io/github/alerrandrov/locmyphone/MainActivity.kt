@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.provider.ContactsContract
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -54,8 +55,14 @@ class MainActivity : ComponentActivity() {
     private var pin by mutableStateOf("")
     private var tgAdmins by mutableStateOf<List<String>>(emptyList())
     private var smsAdmins by mutableStateOf<List<String>>(emptyList())
-    /** Diálogo de adicionar administrador: "tg" ou "sms"; null = fechado. */
-    private var addAdminKind by mutableStateOf<String?>(null)
+    /** Diálogo de administrador (adicionar/editar); null = fechado. */
+    private var adminDialog by mutableStateOf<AdminDialogSpec?>(null)
+
+    /** [original] nulo = novo; preenchido = editando aquele valor. */
+    private data class AdminDialogSpec(
+        val kind: String, val original: String? = null,
+        val initName: String = "", val initValue: String = "",
+    )
     private var threshold by mutableStateOf("3")
     private var interval by mutableStateOf("5")
     private var smsInterval by mutableStateOf("15")
@@ -99,6 +106,30 @@ class MainActivity : ComponentActivity() {
         tick++
         if (GuardService.running) GuardService.start(this)
     }
+    /** Escolher um contato da agenda (um número específico) para virar administrador de SMS. */
+    private val contactLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val uri = res.data?.data ?: return@registerForActivityResult
+        runCatching {
+            contentResolver.query(
+                uri,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER, ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME),
+                null, null, null,
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val number = Prefs.cleanPhone(c.getString(0) ?: "")
+                    val name = c.getString(1) ?: ""
+                    if (number.length >= 3) {
+                        // Abre o diálogo já preenchido, para o dono conferir/editar o nome antes de salvar.
+                        adminDialog = AdminDialogSpec("sms", null, name, number)
+                    } else toast("Contato sem número válido")
+                }
+            }
+        }.onFailure { toast("Não consegui ler o contato") }
+    }
+
+    private fun pickContact() = runCatching {
+        contactLauncher.launch(Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI))
+    }.onFailure { toast("Nenhum app de contatos encontrado") }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -285,7 +316,7 @@ class MainActivity : ComponentActivity() {
         confirm?.let { ConfirmDialog(it) }
         if (showPicker) AppPickerDialog()
         if (showTopicDialog) TopicDialog()
-        addAdminKind?.let { AddAdminDialog(it) }
+        adminDialog?.let { AdminDialog(it) }
     }
 
     @Composable
@@ -423,6 +454,7 @@ class MainActivity : ComponentActivity() {
             empty = "Nenhum. Toque em Detectar ou Adicionar.",
             items = tgAdmins,
             valueLabel = { "chat ID $it" },
+            onEdit = { id -> adminDialog = AdminDialogSpec("tg", id) },
             onDelete = { id ->
                 if (tgAdmins.size <= 1) toast("Deixe ao menos um administrador do Telegram")
                 else { prefs.removeChatId(id); tgAdmins = prefs.chatIds }
@@ -430,7 +462,7 @@ class MainActivity : ComponentActivity() {
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(onClick = { detectChat() }, modifier = Modifier.weight(1f)) { Text("Detectar") }
-            OutlinedButton(onClick = { addAdminKind = "tg" }, modifier = Modifier.weight(1f)) { Text("Adicionar") }
+            OutlinedButton(onClick = { adminDialog = AdminDialogSpec("tg") }, modifier = Modifier.weight(1f)) { Text("Adicionar") }
             OutlinedButton(onClick = { testTelegram() }, modifier = Modifier.weight(1f)) { Text("Testar") }
         }
         SaveButton()
@@ -450,21 +482,28 @@ class MainActivity : ComponentActivity() {
             empty = "Nenhum número cadastrado.",
             items = smsAdmins,
             valueLabel = { it },
+            onEdit = { n -> adminDialog = AdminDialogSpec("sms", n) },
             onDelete = { n -> prefs.removeNumber(n); smsAdmins = prefs.trustedNumbers },
         )
-        OutlinedButton(onClick = { addAdminKind = "sms" }) {
-            Icon(Icons.Filled.PersonAdd, null); Spacer(Modifier.width(6.dp)); Text("Adicionar número")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = { pickContact() }, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Filled.Contacts, null); Spacer(Modifier.width(6.dp)); Text("Da agenda")
+            }
+            OutlinedButton(onClick = { adminDialog = AdminDialogSpec("sms") }, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Filled.PersonAdd, null); Spacer(Modifier.width(6.dp)); Text("Manual")
+            }
         }
         SaveButton()
     }
 
-    /** Lista de administradores (Telegram ou SMS): nome + valor, com botão de remover. */
+    /** Lista de administradores (Telegram ou SMS): nome + valor, com editar e remover. */
     @Composable
     private fun AdminSubList(
         title: String,
         empty: String,
         items: List<String>,
         valueLabel: (String) -> String,
+        onEdit: (String) -> Unit,
         onDelete: (String) -> Unit,
     ) {
         tick
@@ -482,21 +521,28 @@ class MainActivity : ComponentActivity() {
                             fontWeight = if (name != null) FontWeight.Medium else FontWeight.Normal)
                         Text(valueLabel(value), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
                     }
+                    IconButton(onClick = { onEdit(value) }) { Icon(Icons.Filled.Edit, "Editar") }
                     IconButton(onClick = { onDelete(value) }) { Icon(Icons.Filled.Delete, "Remover") }
                 }
             }
         }
     }
 
-    /** Diálogo para adicionar um administrador do Telegram (chat ID) ou de SMS (número), com nome. */
+    /** Adiciona ou edita um administrador do Telegram (chat ID) ou de SMS (número), com nome. */
     @Composable
-    private fun AddAdminDialog(kind: String) {
-        val isTg = kind == "tg"
-        var name by remember { mutableStateOf("") }
-        var value by remember { mutableStateOf("") }
+    private fun AdminDialog(spec: AdminDialogSpec) {
+        val isTg = spec.kind == "tg"
+        val editing = spec.original != null
+        var name by remember { mutableStateOf(spec.initName.ifBlank { spec.original?.let { prefs.adminName(it) } ?: "" }) }
+        var value by remember { mutableStateOf(spec.initValue.ifBlank { spec.original ?: "" }) }
+        val titulo = when {
+            editing -> "Editar administrador"
+            isTg -> "Novo administrador do Telegram"
+            else -> "Novo administrador por SMS"
+        }
         AlertDialog(
-            onDismissRequest = { addAdminKind = null },
-            title = { Text(if (isTg) "Novo administrador do Telegram" else "Novo administrador por SMS") },
+            onDismissRequest = { adminDialog = null },
+            title = { Text(titulo) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(name, { name = it }, label = { Text("Nome (ex.: Eu, Esposa, Pai)") },
@@ -516,16 +562,22 @@ class MainActivity : ComponentActivity() {
                     if (isTg) {
                         val id = Prefs.parseChatIds(value).firstOrNull()
                         if (id == null) { toast("Chat ID inválido"); return@TextButton }
-                        prefs.addChatId(id, name); tgAdmins = prefs.chatIds
+                        prefs.addChatId(id)
+                        prefs.setAdminName(id, name)
+                        if (spec.original != null && spec.original != id) prefs.removeChatId(spec.original)
+                        tgAdmins = prefs.chatIds
                     } else {
                         val n = Prefs.cleanPhone(value)
                         if (n.length < 3) { toast("Número inválido"); return@TextButton }
-                        prefs.addNumber(n, name); smsAdmins = prefs.trustedNumbers
+                        prefs.addNumber(n)
+                        prefs.setAdminName(n, name)
+                        if (spec.original != null && !Prefs.samePhone(spec.original, n)) prefs.removeNumber(spec.original)
+                        smsAdmins = prefs.trustedNumbers
                     }
-                    addAdminKind = null
-                }) { Text("Adicionar") }
+                    adminDialog = null
+                }) { Text(if (editing) "Salvar" else "Adicionar") }
             },
-            dismissButton = { TextButton(onClick = { addAdminKind = null }) { Text("Cancelar") } },
+            dismissButton = { TextButton(onClick = { adminDialog = null }) { Text("Cancelar") } },
         )
     }
 

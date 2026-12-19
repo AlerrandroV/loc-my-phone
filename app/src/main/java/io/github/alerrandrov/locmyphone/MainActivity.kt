@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
 
     private var token by mutableStateOf("")
     private var pin by mutableStateOf("")
+    private var accessPw by mutableStateOf("")
     private var tgAdmins by mutableStateOf<List<String>>(emptyList())
     private var smsAdmins by mutableStateOf<List<String>>(emptyList())
     /** Diálogo de administrador (adicionar/editar); null = fechado. */
@@ -179,6 +180,7 @@ class MainActivity : ComponentActivity() {
     private fun loadFromPrefs() {
         token = prefs.botToken
         pin = prefs.smsPin
+        accessPw = prefs.accessPassword
         tgAdmins = prefs.chatIds
         smsAdmins = prefs.trustedNumbers
         threshold = prefs.failedThreshold.toString()
@@ -465,6 +467,15 @@ class MainActivity : ComponentActivity() {
             OutlinedButton(onClick = { adminDialog = AdminDialogSpec("tg") }, modifier = Modifier.weight(1f)) { Text("Adicionar") }
             OutlinedButton(onClick = { testTelegram() }, modifier = Modifier.weight(1f)) { Text("Testar") }
         }
+        Spacer(Modifier.height(4.dp))
+        Text("Resgate por senha", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "Se você perder o acesso às suas contas de admin (furto), peça um celular emprestado, abra o " +
+                "Telegram em qualquer conta, mande “acesso <senha>” ao bot e ganhe acesso vitalício. " +
+                "Diferente do SMS, não precisa repetir a senha a cada comando. Deixe em branco para desativar.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Field(accessPw, { accessPw = it }, "Senha de resgate (mín. 4; vazio = desligado)", password = true)
         SaveButton()
     }
 
@@ -1023,6 +1034,7 @@ class MainActivity : ComponentActivity() {
         }
         prefs.botToken = token
         prefs.smsPin = p
+        prefs.accessPassword = accessPw.trim()
         prefs.autoStolenSim = autoSim
         prefs.autoStolenFailed = autoFailed
         prefs.failedThreshold = threshold.toIntOrNull() ?: 3

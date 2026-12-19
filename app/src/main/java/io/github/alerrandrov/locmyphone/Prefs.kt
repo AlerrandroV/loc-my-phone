@@ -32,6 +32,12 @@ class Prefs(ctx: Context) {
         get() = str("chat_id")
         set(v) { putStr("chat_id", parseChatIds(v).joinToString(", ")) }
     var smsPin: String get() = str("sms_pin"); set(v) { putStr("sms_pin", v.trim()) }
+    /**
+     * Senha de resgate do Telegram: de QUALQUER conta, enviar "acesso <senha>" ao bot concede
+     * acesso vitalício (vira administrador fixo). Útil se o dono perder acesso às contas de admin.
+     * Vazia = recurso desligado.
+     */
+    var accessPassword: String get() = str("access_pw"); set(v) { putStr("access_pw", v.trim()) }
     /** Números de administradores (recebem os alertas por SMS), separados por vírgula. */
     var trustedNumber: String
         get() = str("trusted")

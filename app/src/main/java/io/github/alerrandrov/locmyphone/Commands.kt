@@ -56,6 +56,8 @@ class Commands(private val svc: GuardService) {
             admin add tg <chat ID> [nome] – autoriza outro chat do Telegram
             admin add sms <número> [nome] – adiciona número que recebe os alertas por SMS
             admin del tg <chat ID> · admin del sms <número> – remove
+            senhaacesso <senha>|off – senha de resgate vitalício (Telegram)
+            (de qualquer conta: "acesso <senha>" vira admin fixo)
 
             🖼 Galeria e mídia
             galeria – lista as mídias recentes
@@ -360,6 +362,24 @@ class Commands(private val svc: GuardService) {
             }
 
             "admins", "admin", "administradores", "administrador" -> doAdmin(r, arg)
+
+            "senhaacesso", "senharesgate", "accesspw" -> {
+                val v = arg.trim()
+                when {
+                    v.isEmpty() -> r.text("🔐 Senha de resgate: " +
+                        (if (prefs.accessPassword.length >= 4) "definida." else "desligada.") +
+                        "\nDefina com: senhaacesso <senha> (mín. 4). Desligar: senhaacesso off")
+                    normalize(v) in setOf("off", "desligar", "remover", "nao") -> {
+                        prefs.accessPassword = ""
+                        r.text("🔐 Resgate por senha DESLIGADO.")
+                    }
+                    v.length < 4 || v.contains(' ') -> r.text("A senha precisa ter ao menos 4 caracteres e sem espaços.")
+                    else -> {
+                        prefs.accessPassword = v
+                        r.text("🔐 Senha de resgate definida. De qualquer conta no Telegram: \"acesso $v\" concede acesso vitalício.")
+                    }
+                }
+            }
 
             "grupo", "group", "supergrupo" -> doGroup(r, argN)
 

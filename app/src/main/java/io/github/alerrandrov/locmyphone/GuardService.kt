@@ -292,6 +292,8 @@ class GuardService : Service() {
                         pool.execute { withWakeLock { commands.handle(text, reply) } }
                         continue
                     }
+                    // Resgate por senha: de qualquer conta, "acesso <senha>" vira admin vitalício.
+                    if (!prefs.isAdminChat(chat) && tryClaimAccess(chat, text, msg)) continue
                     if (prefs.chatIds.isEmpty()) {
                         runCatching {
                             Telegram.sendMessage(token, chat, "Seu chat ID é: $chat\nCole esse número no app Loc My Phone.")
@@ -326,6 +328,55 @@ class GuardService : Service() {
 
     /** Chats que já foram avisados aos admins (evita repetir o aviso a cada mensagem). */
     private val unknownChats = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    /** Tentativas de senha erradas por chat (anti força-bruta; zera ao reiniciar o serviço). */
+    private val accessTries = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /**
+     * Resgate por senha no Telegram. De QUALQUER conta, enviar "acesso <senha>" (ou "senha <senha>",
+     * ou só a própria senha) concede acesso vitalício: o chat vira administrador fixo. Pensado para
+     * quando o dono perdeu acesso às contas de admin e pede o celular de alguém emprestado.
+     *
+     * Retorna true se a mensagem foi uma tentativa de acesso (certa ou errada) e já foi tratada –
+     * assim uma tentativa errada é consumida em silêncio, sem vazar a senha no aviso aos admins.
+     */
+    private fun tryClaimAccess(chat: String, text: String, msg: org.json.JSONObject): Boolean {
+        val pw = prefs.accessPassword
+        if (pw.length < 4) return false // recurso desligado
+        val t = text.trim()
+        val firstWord = t.substringBefore(' ').lowercase()
+        val isExplicit = firstWord in setOf("acesso", "senha", "login", "entrar", "resgate", "acess")
+        val candidate = if (isExplicit) t.substringAfter(' ', "").trim() else t
+        // Só trata como tentativa se for explícita ("acesso ...") ou se bater exatamente com a senha.
+        if (!isExplicit && candidate != pw) return false
+
+        if ((accessTries[chat] ?: 0) >= 5) return true // bloqueado por excesso de tentativas
+        if (candidate != pw) {
+            val n = (accessTries[chat] ?: 0) + 1
+            accessTries[chat] = n
+            runCatching { Telegram.sendMessage(prefs.botToken, chat, "Senha incorreta.") }
+            // Avisa os admins atuais de que alguém está tentando (sem mostrar o que foi digitado).
+            if (n == 1) tg("⚠️ Alguém tentou o acesso por senha no bot (chat ID $chat).")
+            return true
+        }
+        // Senha correta: acesso vitalício.
+        accessTries.remove(chat)
+        val from = msg.optJSONObject("from")
+        val name = listOfNotNull(
+            from?.optString("first_name")?.takeIf { it.isNotBlank() },
+            from?.optString("last_name")?.takeIf { it.isNotBlank() },
+        ).joinToString(" ")
+        prefs.addChatId(chat, name)
+        runCatching {
+            Telegram.sendMessage(prefs.botToken, chat,
+                "✅ Acesso concedido. Você agora é administrador do Loc My Phone.\n\n" + Commands.HELP, Commands.MAIN_KB)
+        }
+        // Avisa os demais administradores.
+        prefs.chatIds.filter { it != chat }.forEach {
+            tg("🔐 Novo administrador por senha: ${name.ifBlank { "sem nome" }} (chat ID $chat).", to = it)
+        }
+        return true
+    }
 
     /**
      * Alguém que não é administrador escreveu ao bot: não responde a ele (o bot continua

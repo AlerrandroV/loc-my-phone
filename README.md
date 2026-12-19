@@ -16,6 +16,7 @@ de adb sem root.
 | Recurso | Como |
 |---|---|
 | Controle remoto pela internet | Bot do Telegram (só os chat IDs de administrador são obedecidos) |
+| Resgate por senha | De qualquer conta no Telegram, `acesso <senha>` concede acesso vitalício — para quando o dono perde as contas de admin |
 | Vários administradores | Cada um com um nome; listas de Telegram e de SMS, geridas no app ou pelos bots (`admin add tg <id> <nome>`, `admin add sms <nº> <nome>`) |
 | Localização sem internet | GPS + resposta por SMS (`<PIN> local`) |
 | Detecta furto | Troca/remoção do chip, N senhas erradas na tela de bloqueio, comando remoto |
@@ -118,6 +119,22 @@ disponível:
 depuração sem fio). Por isso ele é ótimo para a **configuração** – o que ele faz nela é permanente – e um
 bônus durante o uso, mas a defesa principal continua sendo o Device Owner. Dica: no app Shizuku, ative
 "Iniciar na inicialização" (Android 13+, só funciona se o aparelho conectar a um Wi-Fi conhecido).
+
+### Resgate por senha (acesso vitalício no Telegram)
+
+Num furto, o dono pode perder o acesso a todas as contas de administrador (o ladrão troca senhas, bloqueia
+contas). Para esse caso há a **senha de resgate**: defina uma em *Conexões → Telegram → Resgate por senha*
+(ou pelo bot: `senhaacesso <senha>`). Depois, de **qualquer** conta do Telegram — um celular emprestado, por
+exemplo — mande ao bot:
+
+```
+acesso <senha>
+```
+
+Aquele chat vira **administrador vitalício** na hora (fica fixo, como os outros). Diferente do SMS, não
+precisa repetir a senha a cada comando. Tentativas erradas são engolidas em silêncio (não vazam a senha) e
+limitadas a 5 por chat; os administradores atuais são avisados de que houve tentativa e de cada novo acesso
+concedido. Deixe a senha em branco (ou `senhaacesso off`) para desligar o recurso.
 
 ### Anti-remoção e disfarce
 

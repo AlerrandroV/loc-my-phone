@@ -210,6 +210,17 @@ class Prefs(ctx: Context) {
     @Synchronized
     fun clearTopics() { notifTopicsJson = "" }
 
+    // Anti-remoção / disfarce
+    /** Ícone escondido da tela inicial (reabre pelo código secreto no discador ou por comando). */
+    var disguised: Boolean get() = bool("disguised", false); set(v) { putBool("disguised", v) }
+    /** Reagir na hora se tentarem tirar o administrador ou desinstalar (foto + modo furto). */
+    var reactOnTamper: Boolean get() = bool("react_tamper", true); set(v) { putBool("react_tamper", v) }
+    /** Janela em que o dono está mexendo no app (não dispara a autodefesa). */
+    var maintenanceUntil: Long get() = long("maint_until", 0L); set(v) { putLong("maint_until", v) }
+    fun inMaintenance() = System.currentTimeMillis() < maintenanceUntil
+    /** Liga a janela de manutenção por [min] minutos (dono autenticado no app). */
+    fun beginMaintenance(min: Int = 5) { maintenanceUntil = System.currentTimeMillis() + min * 60_000L }
+
     // Histórico de localização offline (ver LocHistory)
     var locHistory: String get() = str("loc_hist"); set(v) { putStr("loc_hist", v) }
     /** Horário (s) do último ponto já enviado ao Telegram como trajeto. */

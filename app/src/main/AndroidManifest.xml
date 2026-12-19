@@ -58,12 +58,30 @@
         <activity
             android:name=".MainActivity"
             android:theme="@style/Theme.LocMyPhone"
+            android:exported="true" />
+
+        <!-- Entrada na gaveta de apps; desligada quando o ícone é escondido (Disguise). -->
+        <activity-alias
+            android:name=".Launcher"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+
+        <!-- Reabre o app escondido: disque *#*#562436#*#* no discador. -->
+        <receiver
+            android:name=".SecretCodeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.provider.Telephony.SECRET_CODE" />
+                <data android:scheme="android_secret_code" android:host="562436" />
+            </intent-filter>
+        </receiver>
 
         <activity
             android:name=".CaptureActivity"

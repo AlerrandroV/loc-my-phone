@@ -36,12 +36,15 @@ class A11yService : AccessibilityService() {
         event ?: return
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val prefs = Prefs(this)
-        if (!prefs.enabled || !prefs.stolen) return // autodefesa só no modo furto
+        // Autodefesa: no modo furto, ou sempre que "reagir se mexerem" estiver ligado.
+        if (!prefs.enabled || (!prefs.stolen && !prefs.reactOnTamper)) return
+        // Não atrapalha o dono enquanto ele mexe no app (janela de manutenção).
+        if (prefs.inMaintenance()) return
         val pkg = event.packageName?.toString() ?: return
         if (pkg == packageName) return
         // Tela de desinstalação (package installer): volta para a Home.
         if (pkg.contains("packageinstaller") || pkg.contains("packageverifier")) {
-            goHome("tentativa de desinstalação")
+            defend("tentativa de desinstalação", prefs)
             return
         }
         // Configurações mostrando a tela do administrador/deste app: volta para a Home.
@@ -49,15 +52,23 @@ class A11yService : AccessibilityService() {
             val root = rootInActiveWindow ?: return
             val txt = collectText(root, StringBuilder(), 0).toString().lowercase()
             val suspeito = ("loc my phone" in txt || "administrador" in txt || "device admin" in txt ||
-                "desativar" in txt || "desinstalar" in txt)
-            if (suspeito) goHome("tela de configurações sensível")
+                "desativar" in txt || "desinstalar" in txt || "force stop" in txt || "forçar parada" in txt)
+            if (suspeito) defend("tela de configurações sensível", prefs)
         }
     }
 
-    private fun goHome(reason: String) {
+    private fun defend(reason: String, prefs: Prefs) {
         performGlobalAction(GLOBAL_ACTION_HOME)
-        GuardService.start(this, GuardService.ACTION_ALERT) {
-            it.putExtra(GuardService.EXTRA_TEXT, "🛡 Autodefesa: bloqueei o acesso ($reason).")
+        if (prefs.stolen) {
+            // Já em furto: só volta para a Home e registra.
+            GuardService.start(this, GuardService.ACTION_ALERT) {
+                it.putExtra(GuardService.EXTRA_TEXT, "🛡 Autodefesa: bloqueei o acesso ($reason).")
+            }
+        } else {
+            // Primeira mexida: reage na hora (foto + modo furto, conforme configurado).
+            GuardService.start(this, GuardService.ACTION_TAMPER) {
+                it.putExtra(GuardService.EXTRA_TEXT, reason)
+            }
         }
     }
 

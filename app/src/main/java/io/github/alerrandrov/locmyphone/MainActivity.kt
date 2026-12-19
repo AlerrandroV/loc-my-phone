@@ -62,6 +62,8 @@ class MainActivity : ComponentActivity() {
     private var blockReset by mutableStateOf(false)
     private var blockAirplane by mutableStateOf(false)
     private var fwdNotif by mutableStateOf(false)
+    private var disguised by mutableStateOf(false)
+    private var reactOnTamper by mutableStateOf(true)
     private var wipeUninstall by mutableStateOf(true)
     private val wipeSelection = mutableStateListOf<String>()
     private var notifGroup by mutableStateOf("")
@@ -84,7 +86,7 @@ class MainActivity : ComponentActivity() {
     private val shizukuListener = rikka.shizuku.Shizuku.OnRequestPermissionResultListener { _, _ -> tick++ }
 
     private val authLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (it.resultCode == RESULT_OK) unlocked = true else finish()
+        if (it.resultCode == RESULT_OK) { unlocked = true; prefs.beginMaintenance() } else finish()
     }
     private val resultLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         tick++
@@ -117,9 +119,10 @@ class MainActivity : ComponentActivity() {
             val i = km.createConfirmDeviceCredentialIntent(
                 "Loc My Phone", "Confirme sua identidade para abrir as configurações",
             )
-            if (i != null) authLauncher.launch(i) else unlocked = true
+            if (i != null) authLauncher.launch(i) else { unlocked = true; prefs.beginMaintenance() }
         } else {
             unlocked = true
+            prefs.beginMaintenance()
         }
     }
 
@@ -155,6 +158,8 @@ class MainActivity : ComponentActivity() {
         blockReset = prefs.blockReset
         blockAirplane = prefs.blockAirplaneAlways
         fwdNotif = prefs.forwardNotifications
+        disguised = prefs.disguised
+        reactOnTamper = prefs.reactOnTamper
         wipeUninstall = prefs.wipeAppsUninstall
         wipeSelection.clear()
         wipeSelection.addAll(prefs.wipeAppList)
@@ -189,7 +194,10 @@ class MainActivity : ComponentActivity() {
         val owner = LocalLifecycleOwner.current
         DisposableEffect(owner) {
             val obs = LifecycleEventObserver { _, e ->
-                if (e == Lifecycle.Event.ON_RESUME) { refreshRemoteFields(); tick++ }
+                if (e == Lifecycle.Event.ON_RESUME) {
+                    if (unlocked) prefs.beginMaintenance()
+                    refreshRemoteFields(); tick++
+                }
             }
             owner.lifecycle.addObserver(obs)
             onDispose { owner.lifecycle.removeObserver(obs) }
@@ -222,6 +230,7 @@ class MainActivity : ComponentActivity() {
                     SmsCard()
                     TriggersCard()
                     ProtectionsCard()
+                    AntiRemovalCard()
                     NotificationsCard()
                     GroupCard()
                     WipeAppsCard()
@@ -399,6 +408,31 @@ class MainActivity : ComponentActivity() {
         SwitchRow("Travar atalhos rápidos com a tela bloqueada", blockQs) { blockQs = it }
         SwitchRow("Bloquear sempre reset de fábrica e modo seguro", blockReset) { blockReset = it }
         SwitchRow("Bloquear sempre o modo avião", blockAirplane) { blockAirplane = it }
+        SaveButton()
+    }
+
+    @Composable
+    private fun AntiRemovalCard() = SectionCard("Anti-remoção e disfarce", Icons.Filled.VisibilityOff) {
+        Text(
+            "Se o ladrão perceber o app, ele pode tentar tirar o administrador e desinstalar. Estas opções " +
+                "dificultam isso. A proteção de verdade contra desinstalação é o Device Owner (seção abaixo).",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        SwitchRow("Reagir na hora se mexerem no app (foto + modo furto)", reactOnTamper) { reactOnTamper = it }
+        SwitchRow("Esconder o ícone da tela inicial", disguised) { disguised = it }
+        Text(
+            "Com o ícone escondido, reabra o app discando *#*#${Disguise.SECRET_CODE}#*#* no discador, " +
+                "ou mande “abrirapp” pelo bot. Enquanto você mexe aqui, a autodefesa fica suspensa por 5 min " +
+                "para não travar você.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (!A11yService.connected()) {
+            Text(
+                "⚠️ Para reagir sem Device Owner, conceda a Acessibilidade (seção Permissões).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         SaveButton()
     }
 
@@ -812,6 +846,8 @@ class MainActivity : ComponentActivity() {
         prefs.blockReset = blockReset
         prefs.blockAirplaneAlways = blockAirplane
         prefs.forwardNotifications = fwdNotif
+        prefs.reactOnTamper = reactOnTamper
+        if (prefs.disguised != disguised) { prefs.disguised = disguised; Disguise.apply(this, disguised) }
         prefs.wipeAppsUninstall = wipeUninstall
         prefs.wipeApps = wipeSelection.joinToString(",")
         val g = notifGroup.trim()

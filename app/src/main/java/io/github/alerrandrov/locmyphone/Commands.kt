@@ -24,6 +24,11 @@ class Commands(private val svc: GuardService) {
             rastrear <min> – envia a posição a cada N min
             parar – para o rastreamento
 
+            🛡 Anti-remoção
+            esconder / mostrar – esconde/mostra o ícone na tela inicial
+            abrirapp – abre o painel do app (útil com o ícone escondido)
+            (com o ícone escondido, reabra discando *#*#562436#*#*)
+
             🚨 Antifurto
             furto / normal – liga/desliga o modo furto
             alarme [seg] / silenciar
@@ -76,7 +81,7 @@ class Commands(private val svc: GuardService) {
 
         const val SMS_HELP = "PIN + comando: local, rastrear 10, parar, status, furto, normal, " +
             "alarme 60, silenciar, bloquear, conectar, wifi on, dados on, foto, foto flash, audio 15, " +
-            "galeria, historico 6h, notificacoes on, msg texto, admins, admin add sms NUMERO (sem numero = o seu), " +
+            "galeria, historico 6h, esconder, mostrar, abrirapp, notificacoes on, msg texto, admins, admin add sms NUMERO (sem numero = o seu), " +
             "admin del sms NUMERO, admin add tg CHATID, apagar PIN"
 
         /** Menu "/" do Telegram. */
@@ -180,6 +185,21 @@ class Commands(private val svc: GuardService) {
                 svc.setTracking(0, "")
                 r.text(if (prefs.stolen) "Rastreamento manual parado (o modo furto continua enviando)." else "Rastreamento parado.")
             }
+
+            "esconder", "ocultar", "disfarcar", "hide" -> {
+                prefs.disguised = true
+                Disguise.apply(svc, true)
+                r.text("🫥 Ícone escondido da tela inicial. Reabra o app discando *#*#${Disguise.SECRET_CODE}#*#* " +
+                    "ou mande \"abrirapp\".")
+            }
+
+            "mostrar", "exibir", "revelar", "show" -> {
+                prefs.disguised = false
+                Disguise.apply(svc, false)
+                r.text("👁 Ícone de volta à tela inicial.")
+            }
+
+            "abrirapp", "painel", "openapp", "app" -> r.text(Disguise.openSettings(svc))
 
             "furto", "roubo", "roubado", "stolen", "perdido" -> {
                 svc.enterStolen("comando remoto")

@@ -43,6 +43,13 @@ class SmsReceiver : BroadcastReceiver() {
     }
 }
 
+/** Código secreto no discador (*#*#562436#*#*): reabre o app mesmo com o ícone escondido. */
+class SecretCodeReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        if (intent.action == "android.provider.Telephony.SECRET_CODE") Disguise.openSettings(ctx)
+    }
+}
+
 /** Administrador do dispositivo: detecta senhas erradas e tentativas de desativação. */
 class AdminReceiver : DeviceAdminReceiver() {
     override fun onPasswordFailed(ctx: Context, intent: Intent, user: UserHandle) {
@@ -60,11 +67,19 @@ class AdminReceiver : DeviceAdminReceiver() {
     }
 
     override fun onDisableRequested(ctx: Context, intent: Intent): CharSequence {
-        if (Prefs(ctx).enabled) {
-            GuardService.start(ctx, GuardService.ACTION_ALERT) {
-                it.putExtra(GuardService.EXTRA_TEXT, "⚠️ Alguém abriu a tela para desativar o administrador do Loc My Phone.")
+        val p = Prefs(ctx)
+        if (p.enabled) {
+            // Mexida no dono (durante a manutenção) só avisa; senão reage na hora.
+            if (p.reactOnTamper && !p.inMaintenance()) {
+                GuardService.start(ctx, GuardService.ACTION_TAMPER) {
+                    it.putExtra(GuardService.EXTRA_TEXT, "tentativa de desativar o administrador")
+                }
+            } else {
+                GuardService.start(ctx, GuardService.ACTION_ALERT) {
+                    it.putExtra(GuardService.EXTRA_TEXT, "⚠️ Alguém abriu a tela para desativar o administrador do Loc My Phone.")
+                }
             }
         }
-        return "Desativar o administrador desliga a proteção antifurto."
+        return "Desativar o administrador desliga a proteção antifurto e dispara o alerta de furto."
     }
 }

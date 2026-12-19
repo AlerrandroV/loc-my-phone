@@ -119,6 +119,27 @@ depuração sem fio). Por isso ele é ótimo para a **configuração** – o que
 bônus durante o uso, mas a defesa principal continua sendo o Device Owner. Dica: no app Shizuku, ative
 "Iniciar na inicialização" (Android 13+, só funciona se o aparelho conectar a um Wi-Fi conhecido).
 
+### Anti-remoção e disfarce
+
+Um ladrão que perceba o app pode tentar tirar o administrador e desinstalá-lo. Camadas de defesa, da mais
+fraca para a mais forte:
+
+1. **Esconder o ícone** (app → *Anti-remoção*, ou comando `esconder`/`mostrar`): some da gaveta de apps.
+   Reabra discando **`*#*#562436#*#*`** no discador, ou mande `abrirapp` pelo bot. Um ladrão não desinstala
+   o que não encontra — mas não impede quem for atrás.
+2. **Reagir na hora** (ligado por padrão): se alguém abrir a tela de desinstalação, de *forçar parada* ou do
+   administrador, o app tira uma **foto da câmera frontal**, manda a **localização** e **entra em modo furto
+   na mesma hora** — você captura o ladrão antes que ele consiga remover o app. Enquanto *você* mexe no app
+   (autenticado), a autodefesa fica suspensa por 5 minutos para não travar você. Sem Device Owner, isso
+   depende da **Acessibilidade** concedida.
+3. **Device Owner** é a única proteção que **de fato bloqueia** a desinstalação e a remoção do administrador
+   (`setUninstallBlocked`, `DISALLOW_FACTORY_RESET`). As camadas acima são um atraso + flagrante; o bloqueio
+   real é este. Ative-o (seção abaixo) para a proteção séria.
+
+Honestidade: sem Device Owner, nenhum app Android consegue impedir totalmente a desinstalação — dá para
+dificultar e reagir a tempo, mas um ladrão determinado (modo de segurança, desligar o aparelho, reset)
+ainda pode. Por isso o Device Owner é tão recomendado.
+
 ### Histórico de localização (trajeto no mapa)
 
 O app grava a posição **a cada 15 min, com ou sem internet** (e também a cada envio do rastreamento ou

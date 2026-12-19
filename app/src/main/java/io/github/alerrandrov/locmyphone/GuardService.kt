@@ -46,6 +46,8 @@ class GuardService : Service() {
         const val ACTION_PHOTO = "photo"
         const val ACTION_INTRUDER = "intruder"
         const val ACTION_ALERT = "alert"
+        const val ACTION_TAMPER = "tamper"
+        const val ACTION_OPEN_APP = "open_app"
         const val ACTION_SMS_RETRY = "sms_retry"
         const val ACTION_NOTIFY = "notify"
         const val ACTION_TERMUX_RESULT = "termux_result"
@@ -110,6 +112,7 @@ class GuardService : Service() {
         if (prefs.histIntervalMin > 0) scheduleHist(90_000)
         if (Sms.pendingCount(this) > 0) Sms.scheduleRetry(this)
         LockOverlay.restoreIfNeeded(this)
+        if (prefs.disguised) Disguise.apply(this, true) // reaplica após reinstalar/reiniciar
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -139,6 +142,11 @@ class GuardService : Service() {
             }
             ACTION_INTRUDER -> pool.execute { withWakeLock { onIntruder() } }
             ACTION_ALERT -> intent.getStringExtra(EXTRA_TEXT)?.let { t -> pool.execute { alert(t, t) } }
+            ACTION_TAMPER -> {
+                val reason = intent.getStringExtra(EXTRA_TEXT) ?: "mexeram no app"
+                pool.execute { withWakeLock { onTamper(reason) } }
+            }
+            ACTION_OPEN_APP -> Disguise.openSettings(this)
             ACTION_NOTIFY -> intent.getStringExtra(EXTRA_TEXT)?.let { t ->
                 val pkg = intent.getStringExtra(EXTRA_PKG)
                 val label = intent.getStringExtra(EXTRA_LABEL)
@@ -686,6 +694,26 @@ class GuardService : Service() {
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * Alguém tentou remover o administrador ou desinstalar o app: foto do rosto, localização
+     * e, se configurado, entra em modo furto na hora – para capturar o ladrão antes que ele
+     * consiga tirar o app. Chamado só fora da janela de manutenção do dono.
+     */
+    @Volatile private var lastTamper = 0L
+    fun onTamper(reason: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastTamper < 20_000) return // evita repetir em telas que disparam várias vezes
+        lastTamper = now
+        requestPhoto(front = true, caption = "📷 Possível ladrão – $reason")
+        if (prefs.reactOnTamper && !prefs.stolen) {
+            enterStolen(reason)
+        } else {
+            alert("🛡 Tentativa de mexer no Loc My Phone: $reason", "LocMyPhone: tentaram mexer no app ($reason)")
+            val loc = Locator.current(this, 30_000)
+            if (loc != null) tgLocation(loc)
         }
     }
 

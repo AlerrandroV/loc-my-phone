@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
     // Estado da UI (sobrevive a recomposições; lido também por save()).
     private var unlocked by mutableStateOf(false)
     private var tick by mutableIntStateOf(0) // incrementa para recarregar status/permissões
+    private var selectedTab by mutableIntStateOf(0)
 
     private var token by mutableStateOf("")
     private var pin by mutableStateOf("")
@@ -208,36 +209,73 @@ class MainActivity : ComponentActivity() {
                 LockedScreen()
                 return@Surface
             }
+            val tabs = listOf(
+                Triple("Status", Icons.Filled.Shield, 0),
+                Triple("Conexões", Icons.Filled.Send, 1),
+                Triple("Antifurto", Icons.Filled.Warning, 2),
+                Triple("Notificações", Icons.Filled.Notifications, 3),
+                Triple("Acesso", Icons.Filled.Key, 4),
+            )
             Scaffold(
                 topBar = {
-                    CenterAlignedTopAppBar(title = {
-                        Text("Loc My Phone", fontWeight = FontWeight.Bold)
-                    })
+                    Column {
+                        CenterAlignedTopAppBar(title = {
+                            Text("Loc My Phone", fontWeight = FontWeight.Bold)
+                        })
+                        ScrollableTabRow(
+                            selectedTabIndex = selectedTab,
+                            edgePadding = 8.dp,
+                        ) {
+                            tabs.forEach { (label, icon, i) ->
+                                Tab(
+                                    selected = selectedTab == i,
+                                    onClick = { selectedTab = i },
+                                    text = { Text(label, maxLines = 1) },
+                                    icon = { Icon(icon, null) },
+                                )
+                            }
+                        }
+                    }
                 },
             ) { pad ->
-                Column(
-                    Modifier
-                        .padding(pad)
-                        .padding(horizontal = 16.dp)
-                        .verticalScroll(rememberScrollState())
-                        .fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    Spacer(Modifier.height(2.dp))
-                    StatusCard()
-                    PermissionsCard()
-                    TelegramCard()
-                    SmsCard()
-                    TriggersCard()
-                    ProtectionsCard()
-                    AntiRemovalCard()
-                    NotificationsCard()
-                    GroupCard()
-                    WipeAppsCard()
-                    PermissionsButtonsCard()
-                    ShizukuCard()
-                    DeviceOwnerCard()
-                    Spacer(Modifier.height(24.dp))
+                // Cada aba rola de forma independente (estado de rolagem próprio).
+                key(selectedTab) {
+                    Column(
+                        Modifier
+                            .padding(pad)
+                            .padding(horizontal = 16.dp)
+                            .verticalScroll(rememberScrollState())
+                            .fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Spacer(Modifier.height(4.dp))
+                        when (selectedTab) {
+                            0 -> {
+                                StatusCard()
+                                PermissionsCard()
+                            }
+                            1 -> {
+                                TelegramCard()
+                                SmsCard()
+                            }
+                            2 -> {
+                                TriggersCard()
+                                AntiRemovalCard()
+                                WipeAppsCard()
+                                ProtectionsCard()
+                            }
+                            3 -> {
+                                NotificationsCard()
+                                GroupCard()
+                            }
+                            else -> {
+                                PermissionsButtonsCard()
+                                ShizukuCard()
+                                DeviceOwnerCard()
+                            }
+                        }
+                        Spacer(Modifier.height(24.dp))
+                    }
                 }
             }
         }
@@ -333,8 +371,15 @@ class MainActivity : ComponentActivity() {
     private fun PermissionsCard() {
         tick
         val perms = permsList()
+        val faltando = perms.count { !it.second }
         SectionCard("Permissões concedidas", Icons.Filled.VerifiedUser) {
             FlowRowChips(perms)
+            if (faltando > 0) {
+                OutlinedButton(onClick = { selectedTab = 4 }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Filled.Key, null); Spacer(Modifier.width(6.dp))
+                    Text("Conceder ($faltando pendente${if (faltando > 1) "s" else ""})")
+                }
+            }
         }
     }
 
@@ -346,7 +391,7 @@ class MainActivity : ComponentActivity() {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     pair.forEach { (name, ok) ->
                         AssistChip(
-                            onClick = {},
+                            onClick = { selectedTab = 4 },
                             modifier = Modifier.weight(1f),
                             leadingIcon = {
                                 Icon(

@@ -45,24 +45,68 @@ class Prefs(ctx: Context) {
     fun isAdminChat(chat: String) = chat in chatIds
     fun isAdminNumber(number: String) = trustedNumbers.any { samePhone(it, number) }
 
-    /** Retorna false se já estava na lista. */
-    fun addChatId(id: String): Boolean {
-        if (id in chatIds) return false
-        chatId = (chatIds + id).joinToString(",")
-        return true
+    // --- Nomes dos administradores (opcionais), guardados por valor (chat ID ou número) ---
+    private var adminNamesJson: String get() = str("admin_names"); set(v) { putStr("admin_names", v) }
+
+    private fun namesMap(): MutableMap<String, String> {
+        val o = runCatching { org.json.JSONObject(adminNamesJson.ifBlank { "{}" }) }.getOrDefault(org.json.JSONObject())
+        val m = mutableMapOf<String, String>()
+        o.keys().forEach { m[it] = o.optString(it) }
+        return m
+    }
+
+    private fun saveNames(m: Map<String, String>) {
+        adminNamesJson = org.json.JSONObject(m as Map<*, *>).toString()
+    }
+
+    /** Nome dado a um administrador (chat ID exato, ou número por comparação flexível). */
+    fun adminName(value: String): String? {
+        namesMap()[value]?.takeIf { it.isNotBlank() }?.let { return it }
+        // número pode estar salvo com/sem +55: procura por samePhone
+        return namesMap().entries.firstOrNull { samePhone(it.key, value) && it.value.isNotBlank() }?.value
+    }
+
+    /** "Nome (valor)" ou só o valor, para exibir em listas e mensagens. */
+    fun adminLabel(value: String): String =
+        adminName(value)?.let { "$it ($value)" } ?: value
+
+    fun setAdminName(value: String, name: String) {
+        val m = namesMap()
+        if (name.isBlank()) m.remove(value) else m[value] = name.trim()
+        saveNames(m)
+    }
+
+    private fun clearName(value: String) {
+        val m = namesMap()
+        var changed = m.remove(value) != null
+        // remove também entradas equivalentes por número
+        val it = m.keys.iterator()
+        while (it.hasNext()) { if (samePhone(it.next(), value)) { it.remove(); changed = true } }
+        if (changed) saveNames(m)
+    }
+
+    /** Retorna false se já estava na lista. [name] opcional. */
+    fun addChatId(id: String, name: String = ""): Boolean {
+        val isNew = id !in chatIds
+        if (isNew) chatId = (chatIds + id).joinToString(",")
+        if (name.isNotBlank()) setAdminName(id, name)
+        return isNew
     }
 
     fun removeChatId(id: String): Boolean {
         if (id !in chatIds) return false
         chatId = chatIds.filter { it != id }.joinToString(",")
+        clearName(id)
         return true
     }
 
-    fun addNumber(n: String): Boolean {
+    fun addNumber(n: String, name: String = ""): Boolean {
         val clean = cleanPhone(n)
-        if (clean.isEmpty() || isAdminNumber(clean)) return false
-        trustedNumber = (trustedNumbers + clean).joinToString(",")
-        return true
+        if (clean.isEmpty()) return false
+        val isNew = !isAdminNumber(clean)
+        if (isNew) trustedNumber = (trustedNumbers + clean).joinToString(",")
+        if (name.isNotBlank()) setAdminName(clean, name)
+        return isNew
     }
 
     fun removeNumber(n: String): Boolean {
@@ -70,6 +114,7 @@ class Prefs(ctx: Context) {
         val left = list.filterNot { samePhone(it, n) }
         if (left.size == list.size) return false
         trustedNumber = left.joinToString(",")
+        clearName(cleanPhone(n))
         return true
     }
 

@@ -16,7 +16,7 @@ de adb sem root.
 | Recurso | Como |
 |---|---|
 | Controle remoto pela internet | Bot do Telegram (só os chat IDs de administrador são obedecidos) |
-| Vários administradores | Vários chat IDs do Telegram e vários números de SMS; dá para adicionar/remover pelos próprios bots (`admin add tg …`, `admin add sms …`) |
+| Vários administradores | Cada um com um nome; listas de Telegram e de SMS, geridas no app ou pelos bots (`admin add tg <id> <nome>`, `admin add sms <nº> <nome>`) |
 | Localização sem internet | GPS + resposta por SMS (`<PIN> local`) |
 | Detecta furto | Troca/remoção do chip, N senhas erradas na tela de bloqueio, comando remoto |
 | Modo furto | Bloqueia a tela, força Wi-Fi/GPS, desliga modo avião, trava atalhos rápidos, envia a posição a cada N min (Telegram ou SMS se offline) |
@@ -56,8 +56,8 @@ dados on|off        (só com root)
 lanterna on|off
 apagar <PIN>        apaga TODO o aparelho (irreversível)
 admins              lista os administradores
-admin add tg <id>   autoriza outro chat do Telegram
-admin add sms <nº>  adiciona número que recebe alertas (por SMS, sem número = o remetente)
+admin add tg <id> [nome]   autoriza outro chat do Telegram
+admin add sms <nº> [nome]  adiciona número que recebe alertas (por SMS, sem número = o remetente)
 admin del tg <id> · admin del sms <nº>   remove
 
 # Controle da tela – Shizuku/root, ou acessibilidade
@@ -205,9 +205,12 @@ bloqueada, ninguém consiga ligar o modo avião, e **avisar por SMS** quando est
 2. Cole o token no app, mande qualquer mensagem ao seu bot e toque em **Detectar chat ID**.
 3. **Testar** → o bot deve mandar a lista de comandos.
 
-**Mais administradores:** separe vários chat IDs por vírgula no app, ou faça pelo próprio bot, sem abrir o
+**Mais administradores:** no app, seção *Telegram* → *Adicionar* (nome + chat ID) ou *Detectar* (usa o nome do
+contato do Telegram). Ou faça pelo próprio bot, sem abrir o
 app: a outra pessoa manda qualquer mensagem ao bot; ele não responde a ela, mas avisa os administradores
-com o chat ID dela e um botão **✅ Autorizar como admin** (equivale a `admin add tg <chat ID>`).
+com o chat ID dela e um botão **✅ Autorizar como admin** (equivale a `admin add tg <chat ID>`). Cada
+administrador pode ter um nome: `admin add tg 12345 Pai`, `admin add sms +5511... Esposa`; `admins` lista
+todos por nome. No app, os administradores de SMS ficam na seção *SMS*, cada um com nome e botão de remover.
 Não é possível remover o último administrador do Telegram. Toda mudança é avisada aos demais admins.
 
 ### SMS

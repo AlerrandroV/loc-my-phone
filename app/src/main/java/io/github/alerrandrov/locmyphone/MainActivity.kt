@@ -50,9 +50,11 @@ class MainActivity : ComponentActivity() {
     private var tick by mutableIntStateOf(0) // incrementa para recarregar status/permissões
 
     private var token by mutableStateOf("")
-    private var chat by mutableStateOf("")
     private var pin by mutableStateOf("")
-    private var trusted by mutableStateOf("")
+    private var tgAdmins by mutableStateOf<List<String>>(emptyList())
+    private var smsAdmins by mutableStateOf<List<String>>(emptyList())
+    /** Diálogo de adicionar administrador: "tg" ou "sms"; null = fechado. */
+    private var addAdminKind by mutableStateOf<String?>(null)
     private var threshold by mutableStateOf("3")
     private var interval by mutableStateOf("5")
     private var smsInterval by mutableStateOf("15")
@@ -127,8 +129,6 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Valores lidos por último dos campos que os bots também alteram (admins, grupo, tópicos). */
-    private var loadedChat = ""
-    private var loadedTrusted = ""
     private var loadedGroup = ""
 
     /**
@@ -136,19 +136,19 @@ class MainActivity : ComponentActivity() {
      * descartar o que o usuário estiver editando (só atualiza campos não mexidos).
      */
     private fun refreshRemoteFields() {
-        if (chat == loadedChat) chat = prefs.chatId
-        if (trusted == loadedTrusted) trusted = prefs.trustedNumber
         if (notifGroup == loadedGroup) notifGroup = prefs.notifGroup
-        loadedChat = prefs.chatId; loadedTrusted = prefs.trustedNumber; loadedGroup = prefs.notifGroup
+        loadedGroup = prefs.notifGroup
+        tgAdmins = prefs.chatIds
+        smsAdmins = prefs.trustedNumbers
         topicMap = prefs.notifTopics
         ignoredApps = prefs.notifIgnored
     }
 
     private fun loadFromPrefs() {
         token = prefs.botToken
-        chat = prefs.chatId
         pin = prefs.smsPin
-        trusted = prefs.trustedNumber
+        tgAdmins = prefs.chatIds
+        smsAdmins = prefs.trustedNumbers
         threshold = prefs.failedThreshold.toString()
         interval = prefs.reportIntervalMin.toString()
         smsInterval = prefs.smsIntervalMin.toString()
@@ -168,7 +168,7 @@ class MainActivity : ComponentActivity() {
         defaultTopic = prefs.notifDefaultTopic.takeIf { it > 0 }?.toString() ?: ""
         topicMap = prefs.notifTopics
         ignoredApps = prefs.notifIgnored
-        loadedChat = chat; loadedTrusted = trusted; loadedGroup = notifGroup
+        loadedGroup = notifGroup
     }
 
     // ------------------------------------------------------------------ tema
@@ -247,6 +247,7 @@ class MainActivity : ComponentActivity() {
         confirm?.let { ConfirmDialog(it) }
         if (showPicker) AppPickerDialog()
         if (showTopicDialog) TopicDialog()
+        addAdminKind?.let { AddAdminDialog(it) }
     }
 
     @Composable
@@ -366,15 +367,25 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun TelegramCard() = SectionCard("Telegram (controle pela internet)", Icons.Filled.Send) {
         Text(
-            "Crie um bot no @BotFather, cole o token, mande uma mensagem ao bot e toque em “Detectar chat ID”. " +
-                "Para mais de um administrador, separe os chat IDs por vírgula – ou, pelo próprio bot, " +
-                "use “admin add tg <chat ID>”.",
+            "Crie um bot no @BotFather e cole o token. Depois toque em “Detectar” (com uma mensagem enviada " +
+                "ao bot) para adicionar um administrador, ou adicione pelo chat ID.",
             style = MaterialTheme.typography.bodySmall,
         )
         Field(token, { token = it }, "Token do bot (123456:ABC…)", password = true)
-        Field(chat, { chat = it }, "Chat IDs dos administradores (separe por vírgula)")
+
+        AdminSubList(
+            title = "Administradores do Telegram",
+            empty = "Nenhum. Toque em Detectar ou Adicionar.",
+            items = tgAdmins,
+            valueLabel = { "chat ID $it" },
+            onDelete = { id ->
+                if (tgAdmins.size <= 1) toast("Deixe ao menos um administrador do Telegram")
+                else { prefs.removeChatId(id); tgAdmins = prefs.chatIds }
+            },
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(onClick = { detectChat() }, modifier = Modifier.weight(1f)) { Text("Detectar chat ID") }
+            OutlinedButton(onClick = { detectChat() }, modifier = Modifier.weight(1f)) { Text("Detectar") }
+            OutlinedButton(onClick = { addAdminKind = "tg" }, modifier = Modifier.weight(1f)) { Text("Adicionar") }
             OutlinedButton(onClick = { testTelegram() }, modifier = Modifier.weight(1f)) { Text("Testar") }
         }
         SaveButton()
@@ -384,13 +395,93 @@ class MainActivity : ComponentActivity() {
     private fun SmsCard() = SectionCard("SMS (funciona sem internet)", Icons.Filled.Sms) {
         Text(
             "De qualquer celular, envie “<PIN> local” para o seu número e receba a posição por SMS. Os números " +
-                "de administrador recebem alertas quando o aparelho está offline e se trocarem o chip. Separe " +
-                "vários por vírgula, ou adicione por SMS/Telegram com “admin add sms <número>”.",
+                "de administrador recebem os alertas quando o aparelho está offline e se trocarem o chip.",
             style = MaterialTheme.typography.bodySmall,
         )
         Field(pin, { pin = it }, "PIN secreto do SMS (mín. 4 caracteres)", password = true)
-        Field(trusted, { trusted = it }, "Números de administrador (+5511999999999, +55…)", keyboard = KeyboardType.Phone)
+
+        AdminSubList(
+            title = "Administradores por SMS",
+            empty = "Nenhum número cadastrado.",
+            items = smsAdmins,
+            valueLabel = { it },
+            onDelete = { n -> prefs.removeNumber(n); smsAdmins = prefs.trustedNumbers },
+        )
+        OutlinedButton(onClick = { addAdminKind = "sms" }) {
+            Icon(Icons.Filled.PersonAdd, null); Spacer(Modifier.width(6.dp)); Text("Adicionar número")
+        }
         SaveButton()
+    }
+
+    /** Lista de administradores (Telegram ou SMS): nome + valor, com botão de remover. */
+    @Composable
+    private fun AdminSubList(
+        title: String,
+        empty: String,
+        items: List<String>,
+        valueLabel: (String) -> String,
+        onDelete: (String) -> Unit,
+    ) {
+        tick
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        if (items.isEmpty()) {
+            Text(empty, style = MaterialTheme.typography.bodyMedium)
+        } else {
+            items.forEach { value ->
+                val name = prefs.adminName(value)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.AccountCircle, null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(name ?: "Sem nome", style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (name != null) FontWeight.Medium else FontWeight.Normal)
+                        Text(valueLabel(value), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                    }
+                    IconButton(onClick = { onDelete(value) }) { Icon(Icons.Filled.Delete, "Remover") }
+                }
+            }
+        }
+    }
+
+    /** Diálogo para adicionar um administrador do Telegram (chat ID) ou de SMS (número), com nome. */
+    @Composable
+    private fun AddAdminDialog(kind: String) {
+        val isTg = kind == "tg"
+        var name by remember { mutableStateOf("") }
+        var value by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { addAdminKind = null },
+            title = { Text(if (isTg) "Novo administrador do Telegram" else "Novo administrador por SMS") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(name, { name = it }, label = { Text("Nome (ex.: Eu, Esposa, Pai)") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value, { value = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        label = { Text(if (isTg) "Chat ID (número)" else "Telefone (+5511999999999)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = if (isTg) KeyboardType.Number else KeyboardType.Phone))
+                    if (isTg) Text(
+                        "O chat ID é o número que o bot responde quando a pessoa manda uma mensagem a ele " +
+                            "(ou use o botão Detectar).",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (isTg) {
+                        val id = Prefs.parseChatIds(value).firstOrNull()
+                        if (id == null) { toast("Chat ID inválido"); return@TextButton }
+                        prefs.addChatId(id, name); tgAdmins = prefs.chatIds
+                    } else {
+                        val n = Prefs.cleanPhone(value)
+                        if (n.length < 3) { toast("Número inválido"); return@TextButton }
+                        prefs.addNumber(n, name); smsAdmins = prefs.trustedNumbers
+                    }
+                    addAdminKind = null
+                }) { Text("Adicionar") }
+            },
+            dismissButton = { TextButton(onClick = { addAdminKind = null }) { Text("Cancelar") } },
+        )
     }
 
     @Composable
@@ -834,9 +925,7 @@ class MainActivity : ComponentActivity() {
             return false
         }
         prefs.botToken = token
-        prefs.chatId = chat
         prefs.smsPin = p
-        prefs.trustedNumber = trusted
         prefs.autoStolenSim = autoSim
         prefs.autoStolenFailed = autoFailed
         prefs.failedThreshold = threshold.toIntOrNull() ?: 3
@@ -858,7 +947,7 @@ class MainActivity : ComponentActivity() {
         prefs.notifGroup = g
         prefs.notifAutoTopic = autoTopic && g.isNotEmpty()
         prefs.notifDefaultTopic = defaultTopic.toLongOrNull() ?: 0L
-        loadedChat = prefs.chatId; loadedTrusted = prefs.trustedNumber; loadedGroup = prefs.notifGroup
+        loadedGroup = prefs.notifGroup
         Thread { Enforcer.applyBaseline(this) }.start()
         tick++
         return true
@@ -885,7 +974,7 @@ class MainActivity : ComponentActivity() {
         val t = token.trim()
         if (t.isBlank()) return toast("Cole o token primeiro")
         if (GuardService.running) {
-            return toast("Com a proteção ativa, mande uma mensagem ao bot: ele responde com seu chat ID.")
+            return toast("Com a proteção ativa, a pessoa manda uma mensagem ao bot e você usa “admin add tg”.")
         }
         busy = "Procurando mensagem no bot…"
         Thread {
@@ -897,16 +986,21 @@ class MainActivity : ComponentActivity() {
                     val c = m?.getJSONObject("chat")
                     if (c == null) "Mensagem inválida" else {
                         val id = c.getLong("id").toString()
-                        val list = Prefs.parseChatIds(chat)
-                        runOnUiThread { if (id !in list) chat = (list + id).joinToString(", ") }
-                        "Chat de ${c.optString("first_name")} detectado: $id" +
-                            if (id in list) " (já estava na lista)" else " (adicionado à lista)"
+                        val nome = listOfNotNull(
+                            c.optString("first_name").takeIf { it.isNotBlank() },
+                            c.optString("last_name").takeIf { it.isNotBlank() },
+                        ).joinToString(" ")
+                        val novo = id !in prefs.chatIds
+                        prefs.addChatId(id, nome)
+                        runOnUiThread { tgAdmins = prefs.chatIds }
+                        (if (novo) "Administrador adicionado: " else "Já estava na lista: ") +
+                            (nome.ifBlank { "chat $id" }) + " ($id)"
                     }
                 }
             } catch (e: Exception) {
                 "Erro: ${e.message}"
             }
-            runOnUiThread { busy = null; info = "Detectar chat ID" to msg }
+            runOnUiThread { busy = null; info = "Detectar administrador" to msg }
         }.start()
     }
 

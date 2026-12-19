@@ -53,8 +53,8 @@ class Commands(private val svc: GuardService) {
 
             👥 Administradores
             admins – lista quem controla o aparelho
-            admin add tg <chat ID> – autoriza outro chat do Telegram
-            admin add sms <número> – adiciona número que recebe os alertas por SMS
+            admin add tg <chat ID> [nome] – autoriza outro chat do Telegram
+            admin add sms <número> [nome] – adiciona número que recebe os alertas por SMS
             admin del tg <chat ID> · admin del sms <número> – remove
 
             🖼 Galeria e mídia
@@ -395,13 +395,15 @@ class Commands(private val svc: GuardService) {
     private fun adminList(): String {
         val chats = prefs.chatIds
         val nums = prefs.trustedNumbers
-        return "👥 Administradores\n" +
-            "Telegram (${chats.size}): " + chats.joinToString(", ").ifEmpty { "nenhum" } + "\n" +
-            "SMS (${nums.size}): " + nums.joinToString(", ").ifEmpty { "nenhum" } + "\n" +
+        fun fmt(v: List<String>) = if (v.isEmpty()) "nenhum"
+            else v.joinToString("\n") { "  • " + prefs.adminLabel(it) }
+        return "👥 Administradores\n\n" +
+            "📨 Telegram (${chats.size}):\n" + fmt(chats) + "\n\n" +
+            "📱 SMS (${nums.size}):\n" + fmt(nums) + "\n\n" +
             "Comandos por SMS exigem o PIN, de qualquer número; os números da lista recebem os alertas."
     }
 
-    private val ADMIN_USAGE = "Uso:\nadmins – lista\nadmin add tg <chat ID>\nadmin add sms <número>\n" +
+    private val ADMIN_USAGE = "Uso:\nadmins – lista\nadmin add tg <chat ID> [nome]\nadmin add sms <número> [nome]\n" +
         "admin del tg <chat ID>\nadmin del sms <número>"
 
     /**
@@ -418,34 +420,43 @@ class Commands(private val svc: GuardService) {
             else -> return r.text(ADMIN_USAGE)
         }
         val kind = words.getOrNull(1)?.let { normalize(it) }
-        val value = words.drop(2).joinToString(" ").trim()
+        // Depois do tipo vem o valor (ID/número) e, no "add", o nome (o resto da frase).
+        val rest = words.drop(2)
         val who = if (r.isSms) "SMS de ${r.tag}" else "chat ${r.tgChat ?: "?"}"
         val result: String = when (kind) {
             "tg", "telegram", "chat" -> {
-                val id = Prefs.parseChatIds(value).firstOrNull()
-                    ?: return r.text("Informe o chat ID. Ex.: admin ${if (add) "add" else "del"} tg 123456789")
+                val id = rest.firstOrNull()?.let { Prefs.parseChatIds(it).firstOrNull() }
+                    ?: return r.text("Informe o chat ID. Ex.: admin ${if (add) "add" else "del"} tg 123456789 Pai")
+                val name = rest.drop(1).joinToString(" ").trim()
                 if (add) {
-                    if (!prefs.addChatId(id)) return r.text("O chat $id já é administrador.")
+                    val isNew = prefs.addChatId(id, name)
+                    val label = prefs.adminLabel(id)
                     // Boas-vindas ao novo admin (só chega se ele já tiver escrito ao bot).
                     val ok = svc.tg("✅ Você agora é administrador do Loc My Phone.\n\n" + HELP, MAIN_KB, id)
-                    "✅ Chat $id adicionado como administrador do Telegram." +
+                    (if (isNew) "✅ Telegram: $label adicionado." else "✏️ Telegram: nome atualizado para $label.") +
                         if (ok) "" else "\n⚠️ Ainda não consegui escrever a ele: peça para mandar uma mensagem ao bot."
                 } else {
                     if (id !in prefs.chatIds) return r.text("O chat $id não está na lista.")
                     if (prefs.chatIds.size <= 1) return r.text("⚠️ Não dá para remover o último administrador do Telegram.")
+                    val label = prefs.adminLabel(id)
                     prefs.removeChatId(id)
-                    "🗑 Chat $id removido dos administradores do Telegram."
+                    "🗑 Telegram: $label removido."
                 }
             }
             "sms", "numero", "tel", "telefone", "celular" -> {
-                val number = Prefs.cleanPhone(value).ifEmpty { if (r.isSms) r.tag else "" }
-                if (number.length < 3) return r.text("Informe o número. Ex.: admin ${if (add) "add" else "del"} sms +5511999999999")
+                val number = rest.firstOrNull()?.let { Prefs.cleanPhone(it) }?.takeIf { it.length >= 3 }
+                    ?: (if (r.isSms) r.tag else "")
+                if (number.length < 3) return r.text("Informe o número. Ex.: admin ${if (add) "add" else "del"} sms +5511999999999 Esposa")
+                val name = rest.drop(1).joinToString(" ").trim()
                 if (add) {
-                    if (!prefs.addNumber(number)) return r.text("O número $number já é administrador.")
-                    "✅ Número $number adicionado: passa a receber os alertas por SMS."
+                    val isNew = prefs.addNumber(number, name)
+                    val label = prefs.adminLabel(Prefs.cleanPhone(number))
+                    if (isNew) "✅ SMS: $label passa a receber os alertas."
+                    else "✏️ SMS: nome atualizado para $label."
                 } else {
+                    val label = prefs.adminLabel(Prefs.cleanPhone(number))
                     if (!prefs.removeNumber(number)) return r.text("O número $number não está na lista.")
-                    "🗑 Número $number removido dos administradores."
+                    "🗑 SMS: $label removido."
                 }
             }
             else -> return r.text(ADMIN_USAGE)

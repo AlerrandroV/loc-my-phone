@@ -74,7 +74,7 @@ object Updater {
         return runCatching {
             val conn = open(apkUrl)
             conn.instanceFollowRedirects = true
-            conn.inputStream.use { input -> out.outputStream.use { input.copyTo(it) } }
+            conn.inputStream.use { input -> out.outputStream().use { input.copyTo(it) } }
             conn.disconnect()
             if (out.length() > 0) out else null
         }.getOrElse {

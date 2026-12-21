@@ -75,6 +75,7 @@ class MainActivity : ComponentActivity() {
     private var fwdNotif by mutableStateOf(false)
     private var disguised by mutableStateOf(false)
     private var reactOnTamper by mutableStateOf(true)
+    private var autoUpdate by mutableStateOf(false)
     private var wipeUninstall by mutableStateOf(true)
     private val wipeSelection = mutableStateListOf<String>()
     private var notifGroup by mutableStateOf("")
@@ -194,6 +195,7 @@ class MainActivity : ComponentActivity() {
         fwdNotif = prefs.forwardNotifications
         disguised = prefs.disguised
         reactOnTamper = prefs.reactOnTamper
+        autoUpdate = prefs.autoUpdate
         wipeUninstall = prefs.wipeAppsUninstall
         wipeSelection.clear()
         wipeSelection.addAll(prefs.wipeAppList)
@@ -302,6 +304,7 @@ class MainActivity : ComponentActivity() {
                                 GroupCard()
                             }
                             else -> {
+                                UpdatesCard()
                                 PermissionsButtonsCard()
                                 ShizukuCard()
                                 DeviceOwnerCard()
@@ -841,6 +844,69 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun UpdatesCard() {
+        tick
+        SectionCard("Atualizações", Icons.Filled.SystemUpdate) {
+            Text("Versão instalada: ${Updater.currentVersionName(this@MainActivity)}",
+                style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "O app não está em loja: ele verifica sozinho (a cada dia) se há um release novo no GitHub " +
+                    "(${prefs.updateRepo}). Com Shizuku/root e a opção abaixo ligada, instala sozinho; " +
+                    "senão, apenas avisa.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            SwitchRow("Atualizar automaticamente (precisa Shizuku/root)", autoUpdate) { autoUpdate = it }
+            if (autoUpdate && !Shell.privileged()) {
+                Text("⚠️ Sem Shizuku/root agora: o app só vai avisar até isso estar disponível.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            OutlinedButton(onClick = { save(); checkUpdateNow() }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Filled.Refresh, null); Spacer(Modifier.width(6.dp)); Text("Verificar agora")
+            }
+        }
+    }
+
+    private fun checkUpdateNow() {
+        busy = "Verificando atualizações…"
+        Thread {
+            val cur = Updater.currentVersionName(this)
+            val rel = Updater.latest(prefs.updateRepo)
+            runOnUiThread {
+                busy = null
+                when {
+                    rel == null -> info = "Atualização" to "Não consegui verificar agora. Versão instalada: $cur."
+                    !Updater.isNewer(rel.version, cur) -> info = "Atualização" to "Você está na versão mais recente ($cur)."
+                    prefs.autoUpdate && Shell.privileged() && rel.apkUrl != null -> autoInstall(rel)
+                    else -> confirm = ConfirmSpec(
+                        "Nova versão ${rel.tag}",
+                        "Você tem $cur.\n\n" + rel.notes.take(300).ifBlank { "Toque em Abrir para ver o release." } +
+                            "\n\nAbrir a página para baixar?",
+                    ) { runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rel.pageUrl))) } }
+                }
+            }
+        }.start()
+    }
+
+    private fun autoInstall(rel: Updater.Release) {
+        busy = "Baixando ${rel.tag}…"
+        Thread {
+            val apk = Updater.download(this, rel)
+            if (apk == null) {
+                runOnUiThread { busy = null; info = "Atualização" to "Falhou ao baixar. Abra ${rel.pageUrl}" }
+                return@Thread
+            }
+            runOnUiThread { busy = "Instalando ${rel.tag}…" }
+            val (ok, out) = Shell.installApk(apk)
+            apk.delete()
+            runOnUiThread {
+                busy = null
+                info = "Atualização" to (if (ok) "✅ Atualizado para ${rel.tag}. O app vai reiniciar."
+                else "⚠️ Falha ao instalar: ${out.take(200)}\nBaixe em ${rel.pageUrl}")
+            }
+        }.start()
+    }
+
+    @Composable
     private fun DeviceOwnerCard() {
         tick
         SectionCard("Device Owner (recomendado)", Icons.Filled.AdminPanelSettings) {
@@ -1045,6 +1111,7 @@ class MainActivity : ComponentActivity() {
         prefs.blockAirplaneAlways = blockAirplane
         prefs.forwardNotifications = fwdNotif
         prefs.reactOnTamper = reactOnTamper
+        prefs.autoUpdate = autoUpdate
         if (prefs.disguised != disguised) { prefs.disguised = disguised; Disguise.apply(this, disguised) }
         prefs.wipeAppsUninstall = wipeUninstall
         prefs.wipeApps = wipeSelection.joinToString(",")

@@ -48,6 +48,7 @@ class GuardService : Service() {
         const val ACTION_ALERT = "alert"
         const val ACTION_TAMPER = "tamper"
         const val ACTION_OPEN_APP = "open_app"
+        const val ACTION_UPDATE_CHECK = "update_check"
         const val ACTION_SMS_RETRY = "sms_retry"
         const val ACTION_NOTIFY = "notify"
         const val ACTION_TERMUX_RESULT = "termux_result"
@@ -60,6 +61,7 @@ class GuardService : Service() {
         const val EXTRA_LABEL = "label"
 
         private const val CHANNEL = "guard"
+        private const val UPDATE_CHANNEL = "updates"
         private const val NOTIF_ID = 1
 
         @Volatile
@@ -110,6 +112,7 @@ class GuardService : Service() {
         main.postDelayed({ checkSim() }, 30_000)
         if (prefs.stolen || prefs.trackIntervalMin > 0) scheduleTick(60_000)
         if (prefs.histIntervalMin > 0) scheduleHist(90_000)
+        scheduleUpdateCheck(120_000) // primeira verificação de atualização após 2 min
         if (Sms.pendingCount(this) > 0) Sms.scheduleRetry(this)
         LockOverlay.restoreIfNeeded(this)
         if (prefs.disguised) Disguise.apply(this, true) // reaplica após reinstalar/reiniciar
@@ -132,6 +135,7 @@ class GuardService : Service() {
             }
             ACTION_TICK -> onTick()
             ACTION_HIST -> onHist()
+            ACTION_UPDATE_CHECK -> pool.execute { checkForUpdate(manual = false) }
             ACTION_PHOTO -> {
                 val path = intent.getStringExtra(EXTRA_PATH)
                 val text = intent.getStringExtra(EXTRA_TEXT)
@@ -590,6 +594,103 @@ class GuardService : Service() {
             if (l != null) tgLocation(l)
             tg("📍 Localização pedida por SMS de $number\n" + Locator.describe(l, sms = false))
         }
+    }
+
+    // ---------------------------------------------------------------- atualização automática
+
+    private fun updateIntent() = PendingIntent.getForegroundService(
+        this, 9, Intent(this, GuardService::class.java).setAction(ACTION_UPDATE_CHECK),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun scheduleUpdateCheck(delayMs: Long) {
+        getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
+            AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, updateIntent(),
+        )
+    }
+
+    /**
+     * Verifica se há release novo. [manual] (comando do dono) sempre responde; automático só avisa
+     * quando há novidade. Com Shizuku/root e "atualizar automaticamente" ligado, instala sozinho.
+     * Retorna um texto de status (para o comando do bot).
+     */
+    fun checkForUpdate(manual: Boolean, reply: Reply? = null): String {
+        if (!manual) scheduleUpdateCheck(24 * 60 * 60_000L) // reagenda a próxima verificação diária
+        prefs.lastUpdateCheck = System.currentTimeMillis()
+        val cur = Updater.currentVersionName(this)
+        val rel = Updater.latest(prefs.updateRepo)
+
+        fun say(m: String) { if (reply != null) reply.text(m) else tg(m) }
+
+        if (rel == null) {
+            val m = "Não consegui verificar atualizações agora (versão atual $cur)."
+            if (manual) say("🔄 $m")
+            return m
+        }
+        if (!Updater.isNewer(rel.version, cur)) {
+            val m = "Você está na versão mais recente ($cur)."
+            if (manual) say("✅ $m")
+            return m
+        }
+
+        // Há versão nova.
+        val canAuto = prefs.autoUpdate && Shell.privileged() && rel.apkUrl != null
+        if (!canAuto) {
+            val motivo = when {
+                rel.apkUrl == null -> " (o release não tem APK anexado)"
+                !prefs.autoUpdate -> " (atualização automática desligada)"
+                !Shell.privileged() -> " (sem Shizuku/root para instalar sozinho)"
+                else -> ""
+            }
+            val m = "⬆️ Nova versão disponível: ${rel.tag} (você tem $cur)$motivo.\n${rel.pageUrl}"
+            if (manual) {
+                say(m)
+            } else if (prefs.lastNotifiedVersion != rel.version) {
+                tg(m)
+                postUpdateNotification(rel)
+                prefs.lastNotifiedVersion = rel.version
+            }
+            return m
+        }
+
+        // Atualização automática (Shizuku/root + opção ligada).
+        if (manual) say("⬇️ Baixando ${rel.tag}…")
+        else if (prefs.lastNotifiedVersion != rel.version) tg("⬇️ Baixando atualização ${rel.tag}…")
+
+        val apk = Updater.download(this, rel)
+        if (apk == null) {
+            val m = "Falhou ao baixar ${rel.tag}. Veja ${rel.pageUrl}"
+            say("⚠️ $m")
+            return m
+        }
+        val (ok, out) = Shell.installApk(apk)
+        apk.delete()
+        val m = if (ok) "✅ Atualizado para ${rel.tag}. O app vai reiniciar."
+        else "⚠️ Falha ao instalar ${rel.tag}: ${out.take(200)}\nBaixe manualmente: ${rel.pageUrl}"
+        if (manual) say(m) else { tg(m); prefs.lastNotifiedVersion = rel.version }
+        return m
+    }
+
+        /** Notificação local tocável que abre a página do release. */
+    private fun postUpdateNotification(rel: Updater.Release) {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(UPDATE_CHANNEL) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(UPDATE_CHANNEL, "Atualizações", NotificationManager.IMPORTANCE_DEFAULT),
+            )
+        }
+        val pi = PendingIntent.getActivity(
+            this, 0, Intent(Intent.ACTION_VIEW, android.net.Uri.parse(rel.pageUrl)),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = Notification.Builder(this, UPDATE_CHANNEL)
+            .setSmallIcon(R.drawable.ic_shield)
+            .setContentTitle("Nova versão do Loc My Phone: ${rel.tag}")
+            .setContentText("Toque para abrir o release e atualizar.")
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        runCatching { nm.notify(42, n) }
     }
 
     // ---------------------------------------------------------------- histórico de localização

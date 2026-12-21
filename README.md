@@ -16,6 +16,7 @@ de adb sem root.
 | Recurso | Como |
 |---|---|
 | Controle remoto pela internet | Bot do Telegram (só os chat IDs de administrador são obedecidos) |
+| Atualização automática | Verifica releases do GitHub; com Shizuku/root instala sozinho, senão avisa (Telegram + notificação) |
 | Resgate por senha | De qualquer conta no Telegram, `acesso <senha>` concede acesso vitalício — para quando o dono perde as contas de admin |
 | Vários administradores | Cada um com um nome; listas de Telegram e de SMS, geridas no app ou pelos bots (`admin add tg <id> <nome>`, `admin add sms <nº> <nome>`) |
 | Localização sem internet | GPS + resposta por SMS (`<PIN> local`) |
@@ -266,6 +267,24 @@ Para desinstalar depois, use o botão **Remover Device Owner** no app (com Devic
 própria desinstalação).
 
 Toque em **Ativar proteção** e pronto.
+
+## Atualização automática (sem loja)
+
+Como o app não está em loja, ele se atualiza pelos **Releases** do próprio repositório:
+
+- A cada dia (e ~2 min após iniciar) o app consulta o último release em
+  `https://api.github.com/repos/<dono>/<repo>/releases/latest`.
+- Se houver uma versão mais nova que a instalada:
+  - com **Shizuku/root** e a opção **“Atualizar automaticamente”** ligada (aba *Acesso → Atualizações*),
+    o app **baixa e instala sozinho** (`pm install` via Shizuku/root, por stdin — não precisa de loja nem
+    da tela de instalação). Depois do `MY_PACKAGE_REPLACED`, a proteção volta a rodar sozinha;
+  - caso contrário, **apenas avisa**: mensagem no Telegram para os administradores e uma notificação
+    tocável que abre a página do release para baixar à mão.
+- Verificação manual: botão **“Verificar agora”** no app, ou comando `versao`/`atualizar` no bot.
+
+Para publicar uma atualização, crie um **release com tag `vX.Y.Z`** (o workflow abaixo anexa o APK). A
+comparação é numérica por componentes, então use versões crescentes. O repositório usado fica em
+*Atualizações* (padrão `AlerrandroV/loc-my-phone`).
 
 ## Build (GitHub Actions)
 

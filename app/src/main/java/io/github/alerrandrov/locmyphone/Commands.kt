@@ -66,6 +66,7 @@ class Commands(private val svc: GuardService) {
 
             🌐 Conectividade
             status – bateria, rede, SIM, modo avião…
+            versao / atualizar – verifica se há release novo no GitHub
             conectar – tira do modo avião, liga Wi-Fi/dados/GPS
             wifi on|off · dados on|off · lanterna on|off
 
@@ -162,6 +163,11 @@ class Commands(private val svc: GuardService) {
         when (cmd) {
             "start", "ajuda", "help", "comandos", "menu" ->
                 if (r.isSms) r.text(SMS_HELP) else r.text(HELP, MAIN_KB)
+
+            "versao", "atualizar", "update", "versão" -> {
+                if (!r.isSms) r.text("🔄 Verificando atualizações…")
+                svc.checkForUpdate(manual = true, reply = r)
+            }
 
             "status", "info" -> r.text(
                 Device.status(svc) + if (r.isSms) "" else "\n🧰 Shell: ${Shell.privilegedLabel()} · ${Shell.shizukuStatus()}",

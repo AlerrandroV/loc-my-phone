@@ -126,6 +126,7 @@ class Prefs(ctx: Context) {
 
     companion object {
         const val DEFAULT_MAP_URL = "https://alerrandrov.github.io/loc-my-phone/"
+        const val DEFAULT_REPO = "AlerrandroV/loc-my-phone"
         private val CHAT_ID = Regex("-?\\d{1,20}")
 
         fun parseChatIds(s: String): List<String> =
@@ -280,6 +281,17 @@ class Prefs(ctx: Context) {
     var histIntervalMin: Int
         get() = int("hist_min", 15)
         set(v) { putInt("hist_min", if (v <= 0) 0 else v.coerceIn(5, 240)) }
+    // Atualização automática pelo GitHub Releases
+    /** Se instala sozinho quando há Shizuku/root; senão, só avisa. */
+    var autoUpdate: Boolean get() = bool("auto_update", false); set(v) { putBool("auto_update", v) }
+    /** Repositório "dono/nome" de onde vêm os releases. */
+    var updateRepo: String
+        get() = str("update_repo").ifBlank { DEFAULT_REPO }
+        set(v) { putStr("update_repo", v.trim()) }
+    var lastUpdateCheck: Long get() = long("last_upd_check", 0L); set(v) { putLong("last_upd_check", v) }
+    /** Última versão já avisada (não repete o aviso a cada verificação). */
+    var lastNotifiedVersion: String get() = str("last_upd_ver"); set(v) { putStr("last_upd_ver", v.trim()) }
+
     /** Endereço da página do mapa (GitHub Pages). */
     var mapPageUrl: String
         get() = str("map_url").ifBlank { DEFAULT_MAP_URL }

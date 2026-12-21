@@ -107,4 +107,34 @@ object Shell {
 
     /** Executa só se houver root ou Shizuku; devolve true se o comando deu certo. */
     fun privOk(cmd: String): Boolean = privileged() && run(cmd).ok
+
+    /**
+     * Instala um APK usando o privilégio disponível (root/Shizuku), passando os bytes por stdin
+     * (`pm install -S <tamanho>`) para não depender de permissões de leitura do arquivo pelo shell.
+     * Retorna (sucesso, saída). Sem privilégio, retorna (false, ...).
+     */
+    fun installApk(file: File): Pair<Boolean, String> {
+        val backend = best()
+        if (backend == Backend.APP) return false to "sem Shizuku/root"
+        val size = file.length()
+        if (size <= 0) return false to "arquivo vazio"
+        val cmd = "pm install -r -d -S $size 2>&1"
+        return try {
+            val p = when (backend) {
+                Backend.ROOT -> ProcessBuilder("su", "-c", cmd).start()
+                else -> shizukuProcess(cmd)
+            }
+            // Escreve o APK no stdin num thread; lê a saída neste.
+            val writer = Thread {
+                runCatching { file.inputStream().use { it.copyTo(p.outputStream) }; p.outputStream.close() }
+            }.apply { start() }
+            val out = runCatching { p.inputStream.bufferedReader().readText() }.getOrDefault("")
+            writer.join(10_000)
+            val code = if (p.waitFor(120, TimeUnit.SECONDS)) p.exitValue() else { p.destroy(); -1 }
+            val ok = code == 0 && out.contains("Success", ignoreCase = true)
+            ok to out.trim().ifBlank { if (ok) "Success" else "falha ($code)" }
+        } catch (e: Throwable) {
+            false to ((e.cause ?: e).message ?: "erro")
+        }
+    }
 }

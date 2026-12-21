@@ -18,10 +18,16 @@ class Commands(private val svc: GuardService) {
 
             📍 Localização
             local – posição atual (GPS funciona sem internet)
-            historico – trajeto gravado sem internet, num mapa
+            historico [6h|2d|90min|tudo] – trajeto das últimas horas no mapa (padrão 24h)
+            historico gravar <min>|off – gravação contínua (padrão a cada 15 min)
             historico limpar · historico url <endereço da página>
             rastrear <min> – envia a posição a cada N min
             parar – para o rastreamento
+
+            🛡 Anti-remoção
+            esconder / mostrar – esconde/mostra o ícone na tela inicial
+            abrirapp – abre o painel do app (útil com o ícone escondido)
+            (com o ícone escondido, reabra discando *#*#562436#*#*)
 
             🚨 Antifurto
             furto / normal – liga/desliga o modo furto
@@ -31,6 +37,8 @@ class Commands(private val svc: GuardService) {
             foto [frente|tras] [flash] – foto da câmera
             audio [seg] – grava o microfone (padrão 15s)
             notificacoes on|off – espelha as notificações no Telegram
+            ignorar <app> [, app2] – para de encaminhar as notificações do app
+            designorar <app> · ignorados – volta a encaminhar / lista
             remover – remove já os apps sensíveis configurados
             apagar <PIN> – APAGA O APARELHO (irreversível)
 
@@ -45,9 +53,11 @@ class Commands(private val svc: GuardService) {
 
             👥 Administradores
             admins – lista quem controla o aparelho
-            admin add tg <chat ID> – autoriza outro chat do Telegram
-            admin add sms <número> – adiciona número que recebe os alertas por SMS
+            admin add tg <chat ID> [nome] – autoriza outro chat do Telegram
+            admin add sms <número> [nome] – adiciona número que recebe os alertas por SMS
             admin del tg <chat ID> · admin del sms <número> – remove
+            senhaacesso <senha>|off – senha de resgate vitalício (Telegram)
+            (de qualquer conta: "acesso <senha>" vira admin fixo)
 
             🖼 Galeria e mídia
             galeria – lista as mídias recentes
@@ -56,6 +66,7 @@ class Commands(private val svc: GuardService) {
 
             🌐 Conectividade
             status – bateria, rede, SIM, modo avião…
+            versao / atualizar – verifica se há release novo no GitHub
             conectar – tira do modo avião, liga Wi-Fi/dados/GPS
             wifi on|off · dados on|off · lanterna on|off
 
@@ -73,7 +84,7 @@ class Commands(private val svc: GuardService) {
 
         const val SMS_HELP = "PIN + comando: local, rastrear 10, parar, status, furto, normal, " +
             "alarme 60, silenciar, bloquear, conectar, wifi on, dados on, foto, foto flash, audio 15, " +
-            "galeria, historico, notificacoes on, msg texto, admins, admin add sms NUMERO (sem numero = o seu), " +
+            "galeria, historico 6h, esconder, mostrar, abrirapp, notificacoes on, msg texto, admins, admin add sms NUMERO (sem numero = o seu), " +
             "admin del sms NUMERO, admin add tg CHATID, apagar PIN"
 
         /** Menu "/" do Telegram. */
@@ -91,13 +102,14 @@ class Commands(private val svc: GuardService) {
             "bloquear" to "Bloquear a tela",
             "conectar" to "Forçar conexão (avião/Wi-Fi/dados/GPS)",
             "rastrear" to "Rastrear a cada N min",
-            "historico" to "Trajeto gravado sem internet (mapa)",
+            "historico" to "Trajeto das últimas horas no mapa (ex.: /historico 6h)",
             "parar" to "Parar rastreamento",
             "furto" to "Ativar modo furto",
             "normal" to "Desativar modo furto",
             "admins" to "Ver/adicionar/remover administradores",
             "grupo" to "Usar este grupo para as notificações",
             "topico" to "Mandar as notificações de um app para este tópico",
+            "ignorados" to "Apps com notificações ignoradas",
             "topicos" to "Listar os tópicos de notificação",
             "ajuda" to "Lista de comandos",
         )
@@ -152,6 +164,11 @@ class Commands(private val svc: GuardService) {
             "start", "ajuda", "help", "comandos", "menu" ->
                 if (r.isSms) r.text(SMS_HELP) else r.text(HELP, MAIN_KB)
 
+            "versao", "atualizar", "update", "versão" -> {
+                if (!r.isSms) r.text("🔄 Verificando atualizações…")
+                svc.checkForUpdate(manual = true, reply = r)
+            }
+
             "status", "info" -> r.text(
                 Device.status(svc) + if (r.isSms) "" else "\n🧰 Shell: ${Shell.privilegedLabel()} · ${Shell.shizukuStatus()}",
             )
@@ -176,6 +193,21 @@ class Commands(private val svc: GuardService) {
                 svc.setTracking(0, "")
                 r.text(if (prefs.stolen) "Rastreamento manual parado (o modo furto continua enviando)." else "Rastreamento parado.")
             }
+
+            "esconder", "ocultar", "disfarcar", "hide" -> {
+                prefs.disguised = true
+                Disguise.apply(svc, true)
+                r.text("🫥 Ícone escondido da tela inicial. Reabra o app discando *#*#${Disguise.SECRET_CODE}#*#* " +
+                    "ou mande \"abrirapp\".")
+            }
+
+            "mostrar", "exibir", "revelar", "show" -> {
+                prefs.disguised = false
+                Disguise.apply(svc, false)
+                r.text("👁 Ícone de volta à tela inicial.")
+            }
+
+            "abrirapp", "painel", "openapp", "app" -> r.text(Disguise.openSettings(svc))
 
             "furto", "roubo", "roubado", "stolen", "perdido" -> {
                 svc.enterStolen("comando remoto")
@@ -337,7 +369,35 @@ class Commands(private val svc: GuardService) {
 
             "admins", "admin", "administradores", "administrador" -> doAdmin(r, arg)
 
+            "senhaacesso", "senharesgate", "accesspw" -> {
+                val v = arg.trim()
+                when {
+                    v.isEmpty() -> r.text("🔐 Senha de resgate: " +
+                        (if (prefs.accessPassword.length >= 4) "definida." else "desligada.") +
+                        "\nDefina com: senhaacesso <senha> (mín. 4). Desligar: senhaacesso off")
+                    normalize(v) in setOf("off", "desligar", "remover", "nao") -> {
+                        prefs.accessPassword = ""
+                        r.text("🔐 Resgate por senha DESLIGADO.")
+                    }
+                    v.length < 4 || v.contains(' ') -> r.text("A senha precisa ter ao menos 4 caracteres e sem espaços.")
+                    else -> {
+                        prefs.accessPassword = v
+                        r.text("🔐 Senha de resgate definida. De qualquer conta no Telegram: \"acesso $v\" concede acesso vitalício.")
+                    }
+                }
+            }
+
             "grupo", "group", "supergrupo" -> doGroup(r, argN)
+
+            "ignorar", "ignore", "bloquearapp", "mutar" -> {
+                val w = argN.substringBefore(' ')
+                if (w in setOf("del", "remover", "rm", "tirar")) doIgnore(r, arg.substringAfter(' ', ""), false)
+                else doIgnore(r, arg, true)
+            }
+
+            "designorar", "unignore", "reativar", "desbloquearapp", "desmutar" -> doIgnore(r, arg, false)
+
+            "ignorados", "ignorados_lista" -> r.text(ignoredList())
 
             "topico", "topic", "topicos", "topics" ->
                 if (cmd == "topicos" || cmd == "topics") r.text(topicList()) else doTopic(r, arg)
@@ -361,13 +421,15 @@ class Commands(private val svc: GuardService) {
     private fun adminList(): String {
         val chats = prefs.chatIds
         val nums = prefs.trustedNumbers
-        return "👥 Administradores\n" +
-            "Telegram (${chats.size}): " + chats.joinToString(", ").ifEmpty { "nenhum" } + "\n" +
-            "SMS (${nums.size}): " + nums.joinToString(", ").ifEmpty { "nenhum" } + "\n" +
+        fun fmt(v: List<String>) = if (v.isEmpty()) "nenhum"
+            else v.joinToString("\n") { "  • " + prefs.adminLabel(it) }
+        return "👥 Administradores\n\n" +
+            "📨 Telegram (${chats.size}):\n" + fmt(chats) + "\n\n" +
+            "📱 SMS (${nums.size}):\n" + fmt(nums) + "\n\n" +
             "Comandos por SMS exigem o PIN, de qualquer número; os números da lista recebem os alertas."
     }
 
-    private val ADMIN_USAGE = "Uso:\nadmins – lista\nadmin add tg <chat ID>\nadmin add sms <número>\n" +
+    private val ADMIN_USAGE = "Uso:\nadmins – lista\nadmin add tg <chat ID> [nome]\nadmin add sms <número> [nome]\n" +
         "admin del tg <chat ID>\nadmin del sms <número>"
 
     /**
@@ -384,34 +446,43 @@ class Commands(private val svc: GuardService) {
             else -> return r.text(ADMIN_USAGE)
         }
         val kind = words.getOrNull(1)?.let { normalize(it) }
-        val value = words.drop(2).joinToString(" ").trim()
+        // Depois do tipo vem o valor (ID/número) e, no "add", o nome (o resto da frase).
+        val rest = words.drop(2)
         val who = if (r.isSms) "SMS de ${r.tag}" else "chat ${r.tgChat ?: "?"}"
         val result: String = when (kind) {
             "tg", "telegram", "chat" -> {
-                val id = Prefs.parseChatIds(value).firstOrNull()
-                    ?: return r.text("Informe o chat ID. Ex.: admin ${if (add) "add" else "del"} tg 123456789")
+                val id = rest.firstOrNull()?.let { Prefs.parseChatIds(it).firstOrNull() }
+                    ?: return r.text("Informe o chat ID. Ex.: admin ${if (add) "add" else "del"} tg 123456789 Pai")
+                val name = rest.drop(1).joinToString(" ").trim()
                 if (add) {
-                    if (!prefs.addChatId(id)) return r.text("O chat $id já é administrador.")
+                    val isNew = prefs.addChatId(id, name)
+                    val label = prefs.adminLabel(id)
                     // Boas-vindas ao novo admin (só chega se ele já tiver escrito ao bot).
                     val ok = svc.tg("✅ Você agora é administrador do Loc My Phone.\n\n" + HELP, MAIN_KB, id)
-                    "✅ Chat $id adicionado como administrador do Telegram." +
+                    (if (isNew) "✅ Telegram: $label adicionado." else "✏️ Telegram: nome atualizado para $label.") +
                         if (ok) "" else "\n⚠️ Ainda não consegui escrever a ele: peça para mandar uma mensagem ao bot."
                 } else {
                     if (id !in prefs.chatIds) return r.text("O chat $id não está na lista.")
                     if (prefs.chatIds.size <= 1) return r.text("⚠️ Não dá para remover o último administrador do Telegram.")
+                    val label = prefs.adminLabel(id)
                     prefs.removeChatId(id)
-                    "🗑 Chat $id removido dos administradores do Telegram."
+                    "🗑 Telegram: $label removido."
                 }
             }
             "sms", "numero", "tel", "telefone", "celular" -> {
-                val number = Prefs.cleanPhone(value).ifEmpty { if (r.isSms) r.tag else "" }
-                if (number.length < 3) return r.text("Informe o número. Ex.: admin ${if (add) "add" else "del"} sms +5511999999999")
+                val number = rest.firstOrNull()?.let { Prefs.cleanPhone(it) }?.takeIf { it.length >= 3 }
+                    ?: (if (r.isSms) r.tag else "")
+                if (number.length < 3) return r.text("Informe o número. Ex.: admin ${if (add) "add" else "del"} sms +5511999999999 Esposa")
+                val name = rest.drop(1).joinToString(" ").trim()
                 if (add) {
-                    if (!prefs.addNumber(number)) return r.text("O número $number já é administrador.")
-                    "✅ Número $number adicionado: passa a receber os alertas por SMS."
+                    val isNew = prefs.addNumber(number, name)
+                    val label = prefs.adminLabel(Prefs.cleanPhone(number))
+                    if (isNew) "✅ SMS: $label passa a receber os alertas."
+                    else "✏️ SMS: nome atualizado para $label."
                 } else {
+                    val label = prefs.adminLabel(Prefs.cleanPhone(number))
                     if (!prefs.removeNumber(number)) return r.text("O número $number não está na lista.")
-                    "🗑 Número $number removido dos administradores."
+                    "🗑 SMS: $label removido."
                 }
             }
             else -> return r.text(ADMIN_USAGE)
@@ -439,18 +510,97 @@ class Commands(private val svc: GuardService) {
                 return r.text("🗺 Página do mapa: ${prefs.mapPageUrl}")
             }
         }
-        val pts = LocHistory.points(svc)
+        // historico gravar <min>|off – gravação contínua (com ou sem internet)
+        if (argN.startsWith("gravar") || argN.startsWith("intervalo")) {
+            val v = normalize(arg.substringAfter(' ', "").trim())
+            val min = when {
+                v in setOf("off", "desligar", "0", "nao") -> 0
+                v.toIntOrNull() != null -> v.toInt()
+                else -> return r.text("📍 Gravação contínua: " + recordingLabel() +
+                    "\nUse: historico gravar <minutos> (5 a 240) ou historico gravar off")
+            }
+            svc.setHistInterval(min)
+            return r.text("📍 Gravação contínua do histórico: " + recordingLabel() + ".")
+        }
+
+        // Período: "6", "6h", "90min", "2d", "tudo". Sem nada = últimas 24 h.
+        val all = argN in setOf("tudo", "all", "todo", "completo")
+        val seconds: Long = if (all) Long.MAX_VALUE / 4 else parsePeriod(argN)
+            ?: return r.text("Uso: historico [horas] – ex.: historico 6, historico 6h, historico 90min, " +
+                "historico 2d, historico tudo")
+        val label = if (all) "todo o histórico" else "últimas " + periodLabel(seconds)
+        val pts = if (all) LocHistory.points(svc) else LocHistory.since(svc, seconds)
         if (pts.isEmpty()) {
-            return r.text("🗺 Histórico vazio. As posições são gravadas quando o aparelho está sem internet " +
-                "durante o rastreamento ou o modo furto.")
+            return r.text("🗺 Nenhuma posição gravada em $label.\nGravação contínua: ${recordingLabel()}" +
+                if (prefs.histIntervalMin == 0) " (ligue com: historico gravar 15)" else "")
         }
         if (r.isSms) {
             // Link com os pontos mais recentes que cabem num SMS (até 3 partes).
             val link = LocHistory.latestLink(prefs.mapPageUrl, pts, 400)
-            svc.sendTrail(pts, "🗺 Histórico pedido por SMS de ${r.tag}", null)
-            return r.text(if (link != null) "Trajeto: $link" else "Historico grande demais para SMS; enviado ao Telegram.")
+            svc.sendTrail(pts, "🗺 Histórico ($label) pedido por SMS de ${r.tag}", null)
+            return r.text(if (link != null) "Trajeto ($label): $link" else "Historico grande demais para SMS; enviado ao Telegram.")
         }
-        svc.sendTrail(pts, "🗺 Histórico de localização", r.tgChat, r.tgThread)
+        svc.sendTrail(pts, "🗺 Histórico de localização – $label", r.tgChat, r.tgThread)
+    }
+
+    private fun recordingLabel() =
+        prefs.histIntervalMin.let { if (it > 0) "a cada $it min" else "desligada" }
+
+    /** "6" = 6 h; aceita sufixos min/m, h, d. Retorna segundos. */
+    private fun parsePeriod(s: String): Long? {
+        if (s.isBlank()) return 24 * 3600L
+        val m = Regex("^(\\d{1,4})\\s*(min|m|minutos?|h|horas?|d|dias?)?$").find(s.trim()) ?: return null
+        val n = m.groupValues[1].toLong().coerceAtLeast(1)
+        return when (m.groupValues[2].firstOrNull()) {
+            'm' -> n * 60
+            'd' -> n * 86400
+            else -> n * 3600
+        }
+    }
+
+    private fun periodLabel(sec: Long): String = when {
+        sec % 86400 == 0L -> "${sec / 86400} d"
+        sec % 3600 == 0L -> "${sec / 3600} h"
+        else -> "${sec / 60} min"
+    }
+
+    // ------------------------------------------------------------ notificações ignoradas
+
+    private fun ignoredList(): String {
+        val ign = prefs.notifIgnored
+        val recent = prefs.recentNotifApps.filter { it !in ign }.take(10)
+        return buildString {
+            append("🔕 Notificações ignoradas (${ign.size}):")
+            if (ign.isEmpty()) append(" nenhuma")
+            ign.forEach { append("\n• ").append(appLabel(it)).append(" (").append(it).append(")") }
+            if (recent.isNotEmpty()) {
+                append("\n\nNotificaram por último: ")
+                append(recent.joinToString(", ") { "${appLabel(it)} ($it)" })
+            }
+            append("\n\nUse: ignorar <app> · designorar <app>")
+        }
+    }
+
+    private fun doIgnore(r: GuardService.Reply, text: String, add: Boolean) {
+        if (text.isBlank()) return r.text(ignoredList())
+        val (pkgs, errors) = resolveApps(text)
+        val changed = if (add) prefs.ignoreApps(pkgs) else prefs.unignoreApps(pkgs)
+        val same = pkgs - changed.toSet()
+        val msg = buildString {
+            if (changed.isNotEmpty()) {
+                append(if (add) "🔕 Não vou mais encaminhar as notificações de: " else "🔔 Voltando a encaminhar: ")
+                append(changed.joinToString(", ") { appLabel(it) })
+            }
+            if (same.isNotEmpty()) {
+                append(if (add) "\nJá estavam ignorados: " else "\nNão estavam ignorados: ")
+                append(same.joinToString(", ") { appLabel(it) })
+            }
+            errors.forEach { append("\n⚠️ ").append(it) }
+        }.trim().ifEmpty { "Nada mudou." }
+        // Botão para desfazer (quando cabe no limite de 64 bytes do Telegram).
+        val undo = changed.singleOrNull()?.let { (if (add) "designorar " else "ignorar ") + it }?.takeIf { it.length <= 64 }
+        if (undo != null && !r.isSms) r.text(msg, Telegram.inlineKeyboard(listOf(listOf("↩️ Desfazer" to undo))))
+        else r.text(msg)
     }
 
     // ------------------------------------------------------------ supergrupo e tópicos

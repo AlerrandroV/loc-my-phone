@@ -42,9 +42,13 @@ class GuardService : Service() {
         const val ACTION_START = "start"
         const val ACTION_EXEC = "exec"
         const val ACTION_TICK = "tick"
+        const val ACTION_HIST = "hist"
         const val ACTION_PHOTO = "photo"
         const val ACTION_INTRUDER = "intruder"
         const val ACTION_ALERT = "alert"
+        const val ACTION_TAMPER = "tamper"
+        const val ACTION_OPEN_APP = "open_app"
+        const val ACTION_UPDATE_CHECK = "update_check"
         const val ACTION_SMS_RETRY = "sms_retry"
         const val ACTION_NOTIFY = "notify"
         const val ACTION_TERMUX_RESULT = "termux_result"
@@ -57,6 +61,7 @@ class GuardService : Service() {
         const val EXTRA_LABEL = "label"
 
         private const val CHANNEL = "guard"
+        private const val UPDATE_CHANNEL = "updates"
         private const val NOTIF_ID = 1
 
         @Volatile
@@ -106,8 +111,11 @@ class GuardService : Service() {
         }
         main.postDelayed({ checkSim() }, 30_000)
         if (prefs.stolen || prefs.trackIntervalMin > 0) scheduleTick(60_000)
+        if (prefs.histIntervalMin > 0) scheduleHist(90_000)
+        scheduleUpdateCheck(120_000) // primeira verificação de atualização após 2 min
         if (Sms.pendingCount(this) > 0) Sms.scheduleRetry(this)
         LockOverlay.restoreIfNeeded(this)
+        if (prefs.disguised) Disguise.apply(this, true) // reaplica após reinstalar/reiniciar
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -126,6 +134,8 @@ class GuardService : Service() {
                 }
             }
             ACTION_TICK -> onTick()
+            ACTION_HIST -> onHist()
+            ACTION_UPDATE_CHECK -> pool.execute { checkForUpdate(manual = false) }
             ACTION_PHOTO -> {
                 val path = intent.getStringExtra(EXTRA_PATH)
                 val text = intent.getStringExtra(EXTRA_TEXT)
@@ -136,6 +146,11 @@ class GuardService : Service() {
             }
             ACTION_INTRUDER -> pool.execute { withWakeLock { onIntruder() } }
             ACTION_ALERT -> intent.getStringExtra(EXTRA_TEXT)?.let { t -> pool.execute { alert(t, t) } }
+            ACTION_TAMPER -> {
+                val reason = intent.getStringExtra(EXTRA_TEXT) ?: "mexeram no app"
+                pool.execute { withWakeLock { onTamper(reason) } }
+            }
+            ACTION_OPEN_APP -> Disguise.openSettings(this)
             ACTION_NOTIFY -> intent.getStringExtra(EXTRA_TEXT)?.let { t ->
                 val pkg = intent.getStringExtra(EXTRA_PKG)
                 val label = intent.getStringExtra(EXTRA_LABEL)
@@ -281,6 +296,8 @@ class GuardService : Service() {
                         pool.execute { withWakeLock { commands.handle(text, reply) } }
                         continue
                     }
+                    // Resgate por senha: de qualquer conta, "acesso <senha>" vira admin vitalício.
+                    if (!prefs.isAdminChat(chat) && tryClaimAccess(chat, text, msg)) continue
                     if (prefs.chatIds.isEmpty()) {
                         runCatching {
                             Telegram.sendMessage(token, chat, "Seu chat ID é: $chat\nCole esse número no app Loc My Phone.")
@@ -315,6 +332,55 @@ class GuardService : Service() {
 
     /** Chats que já foram avisados aos admins (evita repetir o aviso a cada mensagem). */
     private val unknownChats = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    /** Tentativas de senha erradas por chat (anti força-bruta; zera ao reiniciar o serviço). */
+    private val accessTries = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /**
+     * Resgate por senha no Telegram. De QUALQUER conta, enviar "acesso <senha>" (ou "senha <senha>",
+     * ou só a própria senha) concede acesso vitalício: o chat vira administrador fixo. Pensado para
+     * quando o dono perdeu acesso às contas de admin e pede o celular de alguém emprestado.
+     *
+     * Retorna true se a mensagem foi uma tentativa de acesso (certa ou errada) e já foi tratada –
+     * assim uma tentativa errada é consumida em silêncio, sem vazar a senha no aviso aos admins.
+     */
+    private fun tryClaimAccess(chat: String, text: String, msg: org.json.JSONObject): Boolean {
+        val pw = prefs.accessPassword
+        if (pw.length < 4) return false // recurso desligado
+        val t = text.trim()
+        val firstWord = t.substringBefore(' ').lowercase()
+        val isExplicit = firstWord in setOf("acesso", "senha", "login", "entrar", "resgate", "acess")
+        val candidate = if (isExplicit) t.substringAfter(' ', "").trim() else t
+        // Só trata como tentativa se for explícita ("acesso ...") ou se bater exatamente com a senha.
+        if (!isExplicit && candidate != pw) return false
+
+        if ((accessTries[chat] ?: 0) >= 5) return true // bloqueado por excesso de tentativas
+        if (candidate != pw) {
+            val n = (accessTries[chat] ?: 0) + 1
+            accessTries[chat] = n
+            runCatching { Telegram.sendMessage(prefs.botToken, chat, "Senha incorreta.") }
+            // Avisa os admins atuais de que alguém está tentando (sem mostrar o que foi digitado).
+            if (n == 1) tg("⚠️ Alguém tentou o acesso por senha no bot (chat ID $chat).")
+            return true
+        }
+        // Senha correta: acesso vitalício.
+        accessTries.remove(chat)
+        val from = msg.optJSONObject("from")
+        val name = listOfNotNull(
+            from?.optString("first_name")?.takeIf { it.isNotBlank() },
+            from?.optString("last_name")?.takeIf { it.isNotBlank() },
+        ).joinToString(" ")
+        prefs.addChatId(chat, name)
+        runCatching {
+            Telegram.sendMessage(prefs.botToken, chat,
+                "✅ Acesso concedido. Você agora é administrador do Loc My Phone.\n\n" + Commands.HELP, Commands.MAIN_KB)
+        }
+        // Avisa os demais administradores.
+        prefs.chatIds.filter { it != chat }.forEach {
+            tg("🔐 Novo administrador por senha: ${name.ifBlank { "sem nome" }} (chat ID $chat).", to = it)
+        }
+        return true
+    }
 
     /**
      * Alguém que não é administrador escreveu ao bot: não responde a ele (o bot continua
@@ -418,20 +484,25 @@ class GuardService : Service() {
      */
     fun forwardNotification(text: String, pkg: String?, label: String?) {
         if (!prefs.forwardNotifications) return
+        if (pkg != null && prefs.isIgnored(pkg)) return
+        // Botão para parar de receber deste app direto da notificação.
+        val kb = pkg?.let { "ignorar $it" }?.takeIf { it.length <= 64 }?.let {
+            Telegram.inlineKeyboard(listOf(listOf("🔕 Ignorar ${label ?: pkg}".take(40) to it)))
+        }
         val group = prefs.notifGroup
         if (group.isBlank()) {
-            tg(text)
+            tg(text, kb)
             return
         }
         val topic = pkg?.let { topicForApp(group, it, label ?: it) } ?: prefs.notifDefaultTopic
         deliver(group) { chat ->
             val thread = topic.takeIf { it > 0 }
             try {
-                Telegram.sendMessage(prefs.botToken, chat, text, null, thread)
+                Telegram.sendMessage(prefs.botToken, chat, text, kb, thread)
             } catch (e: Telegram.ApiException) {
                 // Tópico apagado/fechado: manda no tópico Geral para não perder a notificação.
                 if (thread == null || e.code != 400) throw e
-                Telegram.sendMessage(prefs.botToken, chat, "$text\n\n⚠️ Tópico $thread indisponível (${e.message}).")
+                Telegram.sendMessage(prefs.botToken, chat, "$text\n\n⚠️ Tópico $thread indisponível (${e.message}).", kb)
             }
         }
     }
@@ -525,6 +596,103 @@ class GuardService : Service() {
         }
     }
 
+    // ---------------------------------------------------------------- atualização automática
+
+    private fun updateIntent() = PendingIntent.getForegroundService(
+        this, 9, Intent(this, GuardService::class.java).setAction(ACTION_UPDATE_CHECK),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun scheduleUpdateCheck(delayMs: Long) {
+        getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
+            AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, updateIntent(),
+        )
+    }
+
+    /**
+     * Verifica se há release novo. [manual] (comando do dono) sempre responde; automático só avisa
+     * quando há novidade. Com Shizuku/root e "atualizar automaticamente" ligado, instala sozinho.
+     * Retorna um texto de status (para o comando do bot).
+     */
+    fun checkForUpdate(manual: Boolean, reply: Reply? = null): String {
+        if (!manual) scheduleUpdateCheck(24 * 60 * 60_000L) // reagenda a próxima verificação diária
+        prefs.lastUpdateCheck = System.currentTimeMillis()
+        val cur = Updater.currentVersionName(this)
+        val rel = Updater.latest(prefs.updateRepo)
+
+        fun say(m: String) { if (reply != null) reply.text(m) else tg(m) }
+
+        if (rel == null) {
+            val m = "Não consegui verificar atualizações agora (versão atual $cur)."
+            if (manual) say("🔄 $m")
+            return m
+        }
+        if (!Updater.isNewer(rel.version, cur)) {
+            val m = "Você está na versão mais recente ($cur)."
+            if (manual) say("✅ $m")
+            return m
+        }
+
+        // Há versão nova.
+        val canAuto = prefs.autoUpdate && Shell.privileged() && rel.apkUrl != null
+        if (!canAuto) {
+            val motivo = when {
+                rel.apkUrl == null -> " (o release não tem APK anexado)"
+                !prefs.autoUpdate -> " (atualização automática desligada)"
+                !Shell.privileged() -> " (sem Shizuku/root para instalar sozinho)"
+                else -> ""
+            }
+            val m = "⬆️ Nova versão disponível: ${rel.tag} (você tem $cur)$motivo.\n${rel.pageUrl}"
+            if (manual) {
+                say(m)
+            } else if (prefs.lastNotifiedVersion != rel.version) {
+                tg(m)
+                postUpdateNotification(rel)
+                prefs.lastNotifiedVersion = rel.version
+            }
+            return m
+        }
+
+        // Atualização automática (Shizuku/root + opção ligada).
+        if (manual) say("⬇️ Baixando ${rel.tag}…")
+        else if (prefs.lastNotifiedVersion != rel.version) tg("⬇️ Baixando atualização ${rel.tag}…")
+
+        val apk = Updater.download(this, rel)
+        if (apk == null) {
+            val m = "Falhou ao baixar ${rel.tag}. Veja ${rel.pageUrl}"
+            say("⚠️ $m")
+            return m
+        }
+        val (ok, out) = Shell.installApk(apk)
+        apk.delete()
+        val m = if (ok) "✅ Atualizado para ${rel.tag}. O app vai reiniciar."
+        else "⚠️ Falha ao instalar ${rel.tag}: ${out.take(200)}\nBaixe manualmente: ${rel.pageUrl}"
+        if (manual) say(m) else { tg(m); prefs.lastNotifiedVersion = rel.version }
+        return m
+    }
+
+        /** Notificação local tocável que abre a página do release. */
+    private fun postUpdateNotification(rel: Updater.Release) {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(UPDATE_CHANNEL) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(UPDATE_CHANNEL, "Atualizações", NotificationManager.IMPORTANCE_DEFAULT),
+            )
+        }
+        val pi = PendingIntent.getActivity(
+            this, 0, Intent(Intent.ACTION_VIEW, android.net.Uri.parse(rel.pageUrl)),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = Notification.Builder(this, UPDATE_CHANNEL)
+            .setSmallIcon(R.drawable.ic_shield)
+            .setContentTitle("Nova versão do Loc My Phone: ${rel.tag}")
+            .setContentText("Toque para abrir o release e atualizar.")
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        runCatching { nm.notify(42, n) }
+    }
+
     // ---------------------------------------------------------------- histórico de localização
 
     /** Manda o trajeto gravado offline que ainda não foi enviado (quando a internet volta). */
@@ -546,7 +714,43 @@ class GuardService : Service() {
             (if (shown.size == 1) "🗺 Abrir trajeto no mapa" else "🗺 Trajeto parte ${i + 1}/${shown.size}") to url
         }
         val extra = if (links.size > shown.size) "\n(só as partes mais recentes; ${links.size - shown.size} mais antigas omitidas)" else ""
-        return tg("$title\n${LocHistory.describe(pts)}$extra", Telegram.urlKeyboard(buttons), to, thread)
+        // Atalhos para outros períodos.
+        val ranges = listOf("1h" to "historico 1h", "6h" to "historico 6h", "24h" to "historico 24h", "7d" to "historico 7d")
+        return tg("$title\n${LocHistory.describe(pts)}$extra", Telegram.urlKeyboard(buttons, ranges), to, thread)
+    }
+
+    // Gravação contínua do histórico (independe do rastreamento e do modo furto).
+
+    private fun histIntent() = PendingIntent.getForegroundService(
+        this, 8, Intent(this, GuardService::class.java).setAction(ACTION_HIST),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun scheduleHist(delayMs: Long) {
+        getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
+            AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, histIntent(),
+        )
+    }
+
+    /** [minutes] = 0 desliga a gravação contínua. */
+    fun setHistInterval(minutes: Int) {
+        prefs.histIntervalMin = minutes
+        if (prefs.histIntervalMin > 0) scheduleHist(5_000)
+        else getSystemService(AlarmManager::class.java).cancel(histIntent())
+    }
+
+    private fun onHist() {
+        val min = prefs.histIntervalMin
+        if (min <= 0) return
+        scheduleHist(min * 60_000L)
+        pool.execute {
+            withWakeLock {
+                val loc = Locator.current(this, 25_000) ?: return@withWakeLock
+                val online = Device.online(this)
+                LocHistory.add(this, loc, online)
+                if (online) sendPendingTrail()
+            }
+        }
     }
 
     // ---------------------------------------------------------------- modo furto e rastreamento
@@ -622,7 +826,7 @@ class GuardService : Service() {
                         "\n🔋 ${Device.battery(this)} | 🌐 ${Device.networkName(this)}")
                     // Rede "conectada" mas sem tráfego de verdade (ex.: dados ligados sem crédito):
                     // a mensagem ficou na fila, então a posição também vai para o histórico.
-                    if (!sent && loc != null) LocHistory.add(this, loc)
+                    if (loc != null) LocHistory.add(this, loc, online = sent)
                 } else {
                     // Offline: guarda no histórico (vira um trajeto no mapa quando a internet voltar)
                     if (loc != null) LocHistory.add(this, loc)
@@ -642,6 +846,26 @@ class GuardService : Service() {
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * Alguém tentou remover o administrador ou desinstalar o app: foto do rosto, localização
+     * e, se configurado, entra em modo furto na hora – para capturar o ladrão antes que ele
+     * consiga tirar o app. Chamado só fora da janela de manutenção do dono.
+     */
+    @Volatile private var lastTamper = 0L
+    fun onTamper(reason: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastTamper < 20_000) return // evita repetir em telas que disparam várias vezes
+        lastTamper = now
+        requestPhoto(front = true, caption = "📷 Possível ladrão – $reason")
+        if (prefs.reactOnTamper && !prefs.stolen) {
+            enterStolen(reason)
+        } else {
+            alert("🛡 Tentativa de mexer no Loc My Phone: $reason", "LocMyPhone: tentaram mexer no app ($reason)")
+            val loc = Locator.current(this, 30_000)
+            if (loc != null) tgLocation(loc)
         }
     }
 

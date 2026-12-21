@@ -16,7 +16,9 @@ de adb sem root.
 | Recurso | Como |
 |---|---|
 | Controle remoto pela internet | Bot do Telegram (só os chat IDs de administrador são obedecidos) |
-| Vários administradores | Vários chat IDs do Telegram e vários números de SMS; dá para adicionar/remover pelos próprios bots (`admin add tg …`, `admin add sms …`) |
+| Atualização automática | Verifica releases do GitHub; com Shizuku/root instala sozinho, senão avisa (Telegram + notificação) |
+| Resgate por senha | De qualquer conta no Telegram, `acesso <senha>` concede acesso vitalício — para quando o dono perde as contas de admin |
+| Vários administradores | Cada um com um nome; listas de Telegram e de SMS, geridas no app ou pelos bots (`admin add tg <id> <nome>`, `admin add sms <nº> <nome>`) |
 | Localização sem internet | GPS + resposta por SMS (`<PIN> local`) |
 | Detecta furto | Troca/remoção do chip, N senhas erradas na tela de bloqueio, comando remoto |
 | Modo furto | Bloqueia a tela, força Wi-Fi/GPS, desliga modo avião, trava atalhos rápidos, envia a posição a cada N min (Telegram ou SMS se offline) |
@@ -56,8 +58,8 @@ dados on|off        (só com root)
 lanterna on|off
 apagar <PIN>        apaga TODO o aparelho (irreversível)
 admins              lista os administradores
-admin add tg <id>   autoriza outro chat do Telegram
-admin add sms <nº>  adiciona número que recebe alertas (por SMS, sem número = o remetente)
+admin add tg <id> [nome]   autoriza outro chat do Telegram
+admin add sms <nº> [nome]  adiciona número que recebe alertas (por SMS, sem número = o remetente)
 admin del tg <id> · admin del sms <nº>   remove
 
 # Controle da tela – Shizuku/root, ou acessibilidade
@@ -119,14 +121,58 @@ depuração sem fio). Por isso ele é ótimo para a **configuração** – o que
 bônus durante o uso, mas a defesa principal continua sendo o Device Owner. Dica: no app Shizuku, ative
 "Iniciar na inicialização" (Android 13+, só funciona se o aparelho conectar a um Wi-Fi conhecido).
 
-### Histórico de localização offline (trajeto no mapa)
+### Resgate por senha (acesso vitalício no Telegram)
 
-Durante o rastreamento ou o modo furto, quando o aparelho está **sem internet** (inclusive com os dados
-ligados mas sem tráfego, ex.: sem crédito), cada posição é gravada num histórico compacto. Quando a internet
-volta, o bot manda uma mensagem com o botão **🗺 Abrir trajeto no mapa**, que abre a página
-[`docs/index.html`](docs/index.html) com os pontos no fragmento do link (depois do `#`, que o navegador não envia ao servidor:
-a localização não passa pelo GitHub). `historico` mostra tudo que está
-guardado (por SMS vem um link com os pontos mais recentes); `historico limpar` apaga.
+Num furto, o dono pode perder o acesso a todas as contas de administrador (o ladrão troca senhas, bloqueia
+contas). Para esse caso há a **senha de resgate**: defina uma em *Conexões → Telegram → Resgate por senha*
+(ou pelo bot: `senhaacesso <senha>`). Depois, de **qualquer** conta do Telegram — um celular emprestado, por
+exemplo — mande ao bot:
+
+```
+acesso <senha>
+```
+
+Aquele chat vira **administrador vitalício** na hora (fica fixo, como os outros). Diferente do SMS, não
+precisa repetir a senha a cada comando. Tentativas erradas são engolidas em silêncio (não vazam a senha) e
+limitadas a 5 por chat; os administradores atuais são avisados de que houve tentativa e de cada novo acesso
+concedido. Deixe a senha em branco (ou `senhaacesso off`) para desligar o recurso.
+
+### Anti-remoção e disfarce
+
+Um ladrão que perceba o app pode tentar tirar o administrador e desinstalá-lo. Camadas de defesa, da mais
+fraca para a mais forte:
+
+1. **Esconder o ícone** (app → *Anti-remoção*, ou comando `esconder`/`mostrar`): some da gaveta de apps.
+   Reabra discando **`*#*#562436#*#*`** no discador, ou mande `abrirapp` pelo bot. Um ladrão não desinstala
+   o que não encontra — mas não impede quem for atrás.
+2. **Reagir na hora** (ligado por padrão): se alguém abrir a tela de desinstalação, de *forçar parada* ou do
+   administrador, o app tira uma **foto da câmera frontal**, manda a **localização** e **entra em modo furto
+   na mesma hora** — você captura o ladrão antes que ele consiga remover o app. Enquanto *você* mexe no app
+   (autenticado), a autodefesa fica suspensa por 5 minutos para não travar você. Sem Device Owner, isso
+   depende da **Acessibilidade** concedida.
+3. **Device Owner** é a única proteção que **de fato bloqueia** a desinstalação e a remoção do administrador
+   (`setUninstallBlocked`, `DISALLOW_FACTORY_RESET`). As camadas acima são um atraso + flagrante; o bloqueio
+   real é este. Ative-o (seção abaixo) para a proteção séria.
+
+Honestidade: sem Device Owner, nenhum app Android consegue impedir totalmente a desinstalação — dá para
+dificultar e reagir a tempo, mas um ladrão determinado (modo de segurança, desligar o aparelho, reset)
+ainda pode. Por isso o Device Owner é tão recomendado.
+
+### Histórico de localização (trajeto no mapa)
+
+O app grava a posição **a cada 15 min, com ou sem internet** (e também a cada envio do rastreamento ou
+do modo furto), num histórico compacto. No chat:
+
+- `historico` – trajeto das últimas 24 h; `historico 6h`, `historico 90min`, `historico 2d`,
+  `historico tudo` para outros períodos (a mensagem traz atalhos 1h · 6h · 24h · 7d);
+- `historico gravar 10` muda o intervalo (5 a 240 min); `historico gravar off` desliga;
+- `historico limpar` apaga tudo.
+
+Se o aparelho ficar **sem internet** (inclusive com os dados ligados mas sem tráfego, ex.: sem crédito),
+quando a conexão volta o bot manda sozinho o trajeto do período offline. O botão **🗺 Abrir trajeto no
+mapa** abre a página [`docs/index.html`](docs/index.html) com os pontos no fragmento do link (depois do
+`#`, que o navegador não envia ao servidor: a localização não passa pelo GitHub). Por SMS,
+`PIN historico 6h` devolve um link com os pontos mais recentes que cabem na mensagem.
 
 Formato: `#v=1&p=<t0>.<lat0>.<lon0>_<dt>.<dlat>.<dlon>_…` – lat/lon inteiros (graus × 100000, ~1 m),
 horário em segundos; só o 1º ponto é absoluto, os demais são a diferença para o anterior; tudo em base 36.
@@ -177,9 +223,14 @@ bloqueada, ninguém consiga ligar o modo avião, e **avisar por SMS** quando est
 2. Cole o token no app, mande qualquer mensagem ao seu bot e toque em **Detectar chat ID**.
 3. **Testar** → o bot deve mandar a lista de comandos.
 
-**Mais administradores:** separe vários chat IDs por vírgula no app, ou faça pelo próprio bot, sem abrir o
+**Mais administradores:** no app, seção *Telegram* → *Adicionar* (nome + chat ID) ou *Detectar* (usa o nome do
+contato do Telegram). Ou faça pelo próprio bot, sem abrir o
 app: a outra pessoa manda qualquer mensagem ao bot; ele não responde a ela, mas avisa os administradores
-com o chat ID dela e um botão **✅ Autorizar como admin** (equivale a `admin add tg <chat ID>`).
+com o chat ID dela e um botão **✅ Autorizar como admin** (equivale a `admin add tg <chat ID>`). Cada
+administrador pode ter um nome: `admin add tg 12345 Pai`, `admin add sms +5511... Esposa`; `admins` lista
+todos por nome. No app, os administradores de SMS ficam na seção *SMS*, cada um com nome e botão de remover. Dá
+para puxar um número **da agenda** (botão *Da agenda*) e **editar** qualquer administrador (lápis) para
+trocar o nome ou o número/chat ID — útil quando o contato está salvo com um nome diferente do que você quer.
 Não é possível remover o último administrador do Telegram. Toda mudança é avisada aos demais admins.
 
 ### SMS
@@ -217,6 +268,24 @@ própria desinstalação).
 
 Toque em **Ativar proteção** e pronto.
 
+## Atualização automática (sem loja)
+
+Como o app não está em loja, ele se atualiza pelos **Releases** do próprio repositório:
+
+- A cada dia (e ~2 min após iniciar) o app consulta o último release em
+  `https://api.github.com/repos/<dono>/<repo>/releases/latest`.
+- Se houver uma versão mais nova que a instalada:
+  - com **Shizuku/root** e a opção **“Atualizar automaticamente”** ligada (aba *Acesso → Atualizações*),
+    o app **baixa e instala sozinho** (`pm install` via Shizuku/root, por stdin — não precisa de loja nem
+    da tela de instalação). Depois do `MY_PACKAGE_REPLACED`, a proteção volta a rodar sozinha;
+  - caso contrário, **apenas avisa**: mensagem no Telegram para os administradores e uma notificação
+    tocável que abre a página do release para baixar à mão.
+- Verificação manual: botão **“Verificar agora”** no app, ou comando `versao`/`atualizar` no bot.
+
+Para publicar uma atualização, crie um **release com tag `vX.Y.Z`** (o workflow abaixo anexa o APK). A
+comparação é numérica por componentes, então use versões crescentes. O repositório usado fica em
+*Atualizações* (padrão `AlerrandroV/loc-my-phone`).
+
 ## Build (GitHub Actions)
 
 Todo push gera o APK em `.github/workflows/build.yml`. Push de tag `v1.0.0` cria uma Release.
@@ -239,6 +308,11 @@ Em **Settings → Secrets and variables → Actions** do repositório crie:
 | `KEY_PASSWORD` | senha da chave |
 
 Guarde o `release.jks` em lugar seguro e **não** o coloque no repositório.
+
+Depois de cadastrar os secrets, o APK que já está instalado (assinado com a chave temporária) precisa ser
+desinstalado **uma última vez**; a partir daí todos os builds saem com a mesma chave e instalam por cima,
+mantendo as configurações. Se o app for Device Owner, antes de desinstalar rode
+`adb shell dpm remove-active-admin io.github.alerrandrov.locmyphone/.AdminReceiver`.
 
 ### Termux (opcional)
 
@@ -280,7 +354,20 @@ build de release usa **R8** (minify + shrink), então o APK fica em ~2,3 MB mesm
 Build local: `./gradlew assembleRelease` (precisa do Android SDK).
 
 
+#### Ignorar notificações de certos apps
+
+- No Telegram, cada notificação encaminhada tem o botão **🔕 Ignorar**, com **↩️ Desfazer** na resposta.
+- Comandos: `ignorar whatsapp, instagram` (nome do app ou pacote), `designorar <app>`, `ignorados`
+  (lista os ignorados e os apps que notificaram por último). Também funcionam por SMS (`PIN ignorar …`).
+- No app, seção **Notificações → Ignorar apps…**: a lista começa pelos apps que notificaram por último
+  (inclui serviços do sistema sem ícone).
+
 #### Notificações organizadas em supergrupo (um tópico por app)
+
+Tudo isso também pode ser feito pelo app, na seção **Supergrupo de notificações**: detectar o grupo,
+testar, ligar a criação automática, escolher o tópico padrão e vincular apps a tópicos (informando o ID
+do tópico, ou deixando em branco para o bot criar um tópico por app). Os comandos abaixo fazem o mesmo
+pelo chat.
 
 Para não misturar as notificações com os comandos no chat dos administradores:
 

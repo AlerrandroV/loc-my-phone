@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.provider.ContactsContract
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -48,11 +49,21 @@ class MainActivity : ComponentActivity() {
     // Estado da UI (sobrevive a recomposições; lido também por save()).
     private var unlocked by mutableStateOf(false)
     private var tick by mutableIntStateOf(0) // incrementa para recarregar status/permissões
+    private var selectedTab by mutableIntStateOf(0)
 
     private var token by mutableStateOf("")
-    private var chat by mutableStateOf("")
     private var pin by mutableStateOf("")
-    private var trusted by mutableStateOf("")
+    private var accessPw by mutableStateOf("")
+    private var tgAdmins by mutableStateOf<List<String>>(emptyList())
+    private var smsAdmins by mutableStateOf<List<String>>(emptyList())
+    /** Diálogo de administrador (adicionar/editar); null = fechado. */
+    private var adminDialog by mutableStateOf<AdminDialogSpec?>(null)
+
+    /** [original] nulo = novo; preenchido = editando aquele valor. */
+    private data class AdminDialogSpec(
+        val kind: String, val original: String? = null,
+        val initName: String = "", val initValue: String = "",
+    )
     private var threshold by mutableStateOf("3")
     private var interval by mutableStateOf("5")
     private var smsInterval by mutableStateOf("15")
@@ -62,8 +73,19 @@ class MainActivity : ComponentActivity() {
     private var blockReset by mutableStateOf(false)
     private var blockAirplane by mutableStateOf(false)
     private var fwdNotif by mutableStateOf(false)
+    private var disguised by mutableStateOf(false)
+    private var reactOnTamper by mutableStateOf(true)
+    private var autoUpdate by mutableStateOf(false)
     private var wipeUninstall by mutableStateOf(true)
     private val wipeSelection = mutableStateListOf<String>()
+    private var notifGroup by mutableStateOf("")
+    private var autoTopic by mutableStateOf(false)
+    private var defaultTopic by mutableStateOf("")
+    private var topicMap by mutableStateOf<Map<String, Long>>(emptyMap())
+    private var showTopicDialog by mutableStateOf(false)
+    private var ignoredApps by mutableStateOf<List<String>>(emptyList())
+    /** Para que o seletor de apps está aberto: remover no furto ou ignorar notificações. */
+    private var pickerForIgnore by mutableStateOf(false)
 
     private var busy by mutableStateOf<String?>(null)
     private var info by mutableStateOf<Pair<String, String>?>(null)
@@ -76,7 +98,7 @@ class MainActivity : ComponentActivity() {
     private val shizukuListener = rikka.shizuku.Shizuku.OnRequestPermissionResultListener { _, _ -> tick++ }
 
     private val authLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (it.resultCode == RESULT_OK) unlocked = true else finish()
+        if (it.resultCode == RESULT_OK) { unlocked = true; prefs.beginMaintenance() } else finish()
     }
     private val resultLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         tick++
@@ -86,6 +108,30 @@ class MainActivity : ComponentActivity() {
         tick++
         if (GuardService.running) GuardService.start(this)
     }
+    /** Escolher um contato da agenda (um número específico) para virar administrador de SMS. */
+    private val contactLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val uri = res.data?.data ?: return@registerForActivityResult
+        runCatching {
+            contentResolver.query(
+                uri,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER, ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME),
+                null, null, null,
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val number = Prefs.cleanPhone(c.getString(0) ?: "")
+                    val name = c.getString(1) ?: ""
+                    if (number.length >= 3) {
+                        // Abre o diálogo já preenchido, para o dono conferir/editar o nome antes de salvar.
+                        adminDialog = AdminDialogSpec("sms", null, name, number)
+                    } else toast("Contato sem número válido")
+                }
+            }
+        }.onFailure { toast("Não consegui ler o contato") }
+    }
+
+    private fun pickContact() = runCatching {
+        contactLauncher.launch(Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI))
+    }.onFailure { toast("Nenhum app de contatos encontrado") }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -109,17 +155,35 @@ class MainActivity : ComponentActivity() {
             val i = km.createConfirmDeviceCredentialIntent(
                 "Loc My Phone", "Confirme sua identidade para abrir as configurações",
             )
-            if (i != null) authLauncher.launch(i) else unlocked = true
+            if (i != null) authLauncher.launch(i) else { unlocked = true; prefs.beginMaintenance() }
         } else {
             unlocked = true
+            prefs.beginMaintenance()
         }
+    }
+
+    /** Valores lidos por último dos campos que os bots também alteram (admins, grupo, tópicos). */
+    private var loadedGroup = ""
+
+    /**
+     * Ao voltar para o app, pega o que foi mudado pelos comandos do Telegram/SMS – sem
+     * descartar o que o usuário estiver editando (só atualiza campos não mexidos).
+     */
+    private fun refreshRemoteFields() {
+        if (notifGroup == loadedGroup) notifGroup = prefs.notifGroup
+        loadedGroup = prefs.notifGroup
+        tgAdmins = prefs.chatIds
+        smsAdmins = prefs.trustedNumbers
+        topicMap = prefs.notifTopics
+        ignoredApps = prefs.notifIgnored
     }
 
     private fun loadFromPrefs() {
         token = prefs.botToken
-        chat = prefs.chatId
         pin = prefs.smsPin
-        trusted = prefs.trustedNumber
+        accessPw = prefs.accessPassword
+        tgAdmins = prefs.chatIds
+        smsAdmins = prefs.trustedNumbers
         threshold = prefs.failedThreshold.toString()
         interval = prefs.reportIntervalMin.toString()
         smsInterval = prefs.smsIntervalMin.toString()
@@ -129,9 +193,18 @@ class MainActivity : ComponentActivity() {
         blockReset = prefs.blockReset
         blockAirplane = prefs.blockAirplaneAlways
         fwdNotif = prefs.forwardNotifications
+        disguised = prefs.disguised
+        reactOnTamper = prefs.reactOnTamper
+        autoUpdate = prefs.autoUpdate
         wipeUninstall = prefs.wipeAppsUninstall
         wipeSelection.clear()
         wipeSelection.addAll(prefs.wipeAppList)
+        notifGroup = prefs.notifGroup
+        autoTopic = prefs.notifAutoTopic
+        defaultTopic = prefs.notifDefaultTopic.takeIf { it > 0 }?.toString() ?: ""
+        topicMap = prefs.notifTopics
+        ignoredApps = prefs.notifIgnored
+        loadedGroup = notifGroup
     }
 
     // ------------------------------------------------------------------ tema
@@ -156,7 +229,12 @@ class MainActivity : ComponentActivity() {
         // Recarrega status/permissões quando a tela volta ao primeiro plano.
         val owner = LocalLifecycleOwner.current
         DisposableEffect(owner) {
-            val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) tick++ }
+            val obs = LifecycleEventObserver { _, e ->
+                if (e == Lifecycle.Event.ON_RESUME) {
+                    if (unlocked) prefs.beginMaintenance()
+                    refreshRemoteFields(); tick++
+                }
+            }
             owner.lifecycle.addObserver(obs)
             onDispose { owner.lifecycle.removeObserver(obs) }
         }
@@ -166,34 +244,74 @@ class MainActivity : ComponentActivity() {
                 LockedScreen()
                 return@Surface
             }
+            val tabs = listOf(
+                Triple("Status", Icons.Filled.Shield, 0),
+                Triple("Conexões", Icons.Filled.Send, 1),
+                Triple("Antifurto", Icons.Filled.Warning, 2),
+                Triple("Notificações", Icons.Filled.Notifications, 3),
+                Triple("Acesso", Icons.Filled.Key, 4),
+            )
             Scaffold(
                 topBar = {
-                    CenterAlignedTopAppBar(title = {
-                        Text("Loc My Phone", fontWeight = FontWeight.Bold)
-                    })
+                    Column {
+                        CenterAlignedTopAppBar(title = {
+                            Text("Loc My Phone", fontWeight = FontWeight.Bold)
+                        })
+                        ScrollableTabRow(
+                            selectedTabIndex = selectedTab,
+                            edgePadding = 8.dp,
+                        ) {
+                            tabs.forEach { (label, icon, i) ->
+                                Tab(
+                                    selected = selectedTab == i,
+                                    onClick = { selectedTab = i },
+                                    text = { Text(label, maxLines = 1) },
+                                    icon = { Icon(icon, null) },
+                                )
+                            }
+                        }
+                    }
                 },
             ) { pad ->
-                Column(
-                    Modifier
-                        .padding(pad)
-                        .padding(horizontal = 16.dp)
-                        .verticalScroll(rememberScrollState())
-                        .fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    Spacer(Modifier.height(2.dp))
-                    StatusCard()
-                    PermissionsCard()
-                    TelegramCard()
-                    SmsCard()
-                    TriggersCard()
-                    ProtectionsCard()
-                    NotificationsCard()
-                    WipeAppsCard()
-                    PermissionsButtonsCard()
-                    ShizukuCard()
-                    DeviceOwnerCard()
-                    Spacer(Modifier.height(24.dp))
+                // Cada aba rola de forma independente (estado de rolagem próprio).
+                key(selectedTab) {
+                    Column(
+                        Modifier
+                            .padding(pad)
+                            .padding(horizontal = 16.dp)
+                            .verticalScroll(rememberScrollState())
+                            .fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Spacer(Modifier.height(4.dp))
+                        when (selectedTab) {
+                            0 -> {
+                                StatusCard()
+                                PermissionsCard()
+                            }
+                            1 -> {
+                                TelegramCard()
+                                SmsCard()
+                            }
+                            2 -> {
+                                TriggersCard()
+                                AntiRemovalCard()
+                                WipeAppsCard()
+                                ProtectionsCard()
+                            }
+                            3 -> {
+                                NotificationsCard()
+                                GroupCard()
+                            }
+                            else -> {
+                                UpdatesCard()
+                                PermissionsButtonsCard()
+                                ShizukuCard()
+                                DeviceOwnerCard()
+                            }
+                        }
+                        Spacer(Modifier.height(24.dp))
+                    }
                 }
             }
         }
@@ -202,6 +320,8 @@ class MainActivity : ComponentActivity() {
         info?.let { (t, m) -> InfoDialog(t, m) { info = null } }
         confirm?.let { ConfirmDialog(it) }
         if (showPicker) AppPickerDialog()
+        if (showTopicDialog) TopicDialog()
+        adminDialog?.let { AdminDialog(it) }
     }
 
     @Composable
@@ -287,8 +407,15 @@ class MainActivity : ComponentActivity() {
     private fun PermissionsCard() {
         tick
         val perms = permsList()
+        val faltando = perms.count { !it.second }
         SectionCard("Permissões concedidas", Icons.Filled.VerifiedUser) {
             FlowRowChips(perms)
+            if (faltando > 0) {
+                OutlinedButton(onClick = { selectedTab = 4 }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Filled.Key, null); Spacer(Modifier.width(6.dp))
+                    Text("Conceder ($faltando pendente${if (faltando > 1) "s" else ""})")
+                }
+            }
         }
     }
 
@@ -300,7 +427,7 @@ class MainActivity : ComponentActivity() {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     pair.forEach { (name, ok) ->
                         AssistChip(
-                            onClick = {},
+                            onClick = { selectedTab = 4 },
                             modifier = Modifier.weight(1f),
                             leadingIcon = {
                                 Icon(
@@ -321,17 +448,37 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun TelegramCard() = SectionCard("Telegram (controle pela internet)", Icons.Filled.Send) {
         Text(
-            "Crie um bot no @BotFather, cole o token, mande uma mensagem ao bot e toque em “Detectar chat ID”. " +
-                "Para mais de um administrador, separe os chat IDs por vírgula – ou, pelo próprio bot, " +
-                "use “admin add tg <chat ID>”.",
+            "Crie um bot no @BotFather e cole o token. Depois toque em “Detectar” (com uma mensagem enviada " +
+                "ao bot) para adicionar um administrador, ou adicione pelo chat ID.",
             style = MaterialTheme.typography.bodySmall,
         )
         Field(token, { token = it }, "Token do bot (123456:ABC…)", password = true)
-        Field(chat, { chat = it }, "Chat IDs dos administradores (separe por vírgula)")
+
+        AdminSubList(
+            title = "Administradores do Telegram",
+            empty = "Nenhum. Toque em Detectar ou Adicionar.",
+            items = tgAdmins,
+            valueLabel = { "chat ID $it" },
+            onEdit = { id -> adminDialog = AdminDialogSpec("tg", id) },
+            onDelete = { id ->
+                if (tgAdmins.size <= 1) toast("Deixe ao menos um administrador do Telegram")
+                else { prefs.removeChatId(id); tgAdmins = prefs.chatIds }
+            },
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(onClick = { detectChat() }, modifier = Modifier.weight(1f)) { Text("Detectar chat ID") }
+            OutlinedButton(onClick = { detectChat() }, modifier = Modifier.weight(1f)) { Text("Detectar") }
+            OutlinedButton(onClick = { adminDialog = AdminDialogSpec("tg") }, modifier = Modifier.weight(1f)) { Text("Adicionar") }
             OutlinedButton(onClick = { testTelegram() }, modifier = Modifier.weight(1f)) { Text("Testar") }
         }
+        Spacer(Modifier.height(4.dp))
+        Text("Resgate por senha", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "Se você perder o acesso às suas contas de admin (furto), peça um celular emprestado, abra o " +
+                "Telegram em qualquer conta, mande “acesso <senha>” ao bot e ganhe acesso vitalício. " +
+                "Diferente do SMS, não precisa repetir a senha a cada comando. Deixe em branco para desativar.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Field(accessPw, { accessPw = it }, "Senha de resgate (mín. 4; vazio = desligado)", password = true)
         SaveButton()
     }
 
@@ -339,13 +486,113 @@ class MainActivity : ComponentActivity() {
     private fun SmsCard() = SectionCard("SMS (funciona sem internet)", Icons.Filled.Sms) {
         Text(
             "De qualquer celular, envie “<PIN> local” para o seu número e receba a posição por SMS. Os números " +
-                "de administrador recebem alertas quando o aparelho está offline e se trocarem o chip. Separe " +
-                "vários por vírgula, ou adicione por SMS/Telegram com “admin add sms <número>”.",
+                "de administrador recebem os alertas quando o aparelho está offline e se trocarem o chip.",
             style = MaterialTheme.typography.bodySmall,
         )
         Field(pin, { pin = it }, "PIN secreto do SMS (mín. 4 caracteres)", password = true)
-        Field(trusted, { trusted = it }, "Números de administrador (+5511999999999, +55…)", keyboard = KeyboardType.Phone)
+
+        AdminSubList(
+            title = "Administradores por SMS",
+            empty = "Nenhum número cadastrado.",
+            items = smsAdmins,
+            valueLabel = { it },
+            onEdit = { n -> adminDialog = AdminDialogSpec("sms", n) },
+            onDelete = { n -> prefs.removeNumber(n); smsAdmins = prefs.trustedNumbers },
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = { pickContact() }, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Filled.Contacts, null); Spacer(Modifier.width(6.dp)); Text("Da agenda")
+            }
+            OutlinedButton(onClick = { adminDialog = AdminDialogSpec("sms") }, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Filled.PersonAdd, null); Spacer(Modifier.width(6.dp)); Text("Manual")
+            }
+        }
         SaveButton()
+    }
+
+    /** Lista de administradores (Telegram ou SMS): nome + valor, com editar e remover. */
+    @Composable
+    private fun AdminSubList(
+        title: String,
+        empty: String,
+        items: List<String>,
+        valueLabel: (String) -> String,
+        onEdit: (String) -> Unit,
+        onDelete: (String) -> Unit,
+    ) {
+        tick
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        if (items.isEmpty()) {
+            Text(empty, style = MaterialTheme.typography.bodyMedium)
+        } else {
+            items.forEach { value ->
+                val name = prefs.adminName(value)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.AccountCircle, null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(name ?: "Sem nome", style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (name != null) FontWeight.Medium else FontWeight.Normal)
+                        Text(valueLabel(value), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                    }
+                    IconButton(onClick = { onEdit(value) }) { Icon(Icons.Filled.Edit, "Editar") }
+                    IconButton(onClick = { onDelete(value) }) { Icon(Icons.Filled.Delete, "Remover") }
+                }
+            }
+        }
+    }
+
+    /** Adiciona ou edita um administrador do Telegram (chat ID) ou de SMS (número), com nome. */
+    @Composable
+    private fun AdminDialog(spec: AdminDialogSpec) {
+        val isTg = spec.kind == "tg"
+        val editing = spec.original != null
+        var name by remember { mutableStateOf(spec.initName.ifBlank { spec.original?.let { prefs.adminName(it) } ?: "" }) }
+        var value by remember { mutableStateOf(spec.initValue.ifBlank { spec.original ?: "" }) }
+        val titulo = when {
+            editing -> "Editar administrador"
+            isTg -> "Novo administrador do Telegram"
+            else -> "Novo administrador por SMS"
+        }
+        AlertDialog(
+            onDismissRequest = { adminDialog = null },
+            title = { Text(titulo) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(name, { name = it }, label = { Text("Nome (ex.: Eu, Esposa, Pai)") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value, { value = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        label = { Text(if (isTg) "Chat ID (número)" else "Telefone (+5511999999999)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = if (isTg) KeyboardType.Number else KeyboardType.Phone))
+                    if (isTg) Text(
+                        "O chat ID é o número que o bot responde quando a pessoa manda uma mensagem a ele " +
+                            "(ou use o botão Detectar).",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (isTg) {
+                        val id = Prefs.parseChatIds(value).firstOrNull()
+                        if (id == null) { toast("Chat ID inválido"); return@TextButton }
+                        prefs.addChatId(id)
+                        prefs.setAdminName(id, name)
+                        if (spec.original != null && spec.original != id) prefs.removeChatId(spec.original)
+                        tgAdmins = prefs.chatIds
+                    } else {
+                        val n = Prefs.cleanPhone(value)
+                        if (n.length < 3) { toast("Número inválido"); return@TextButton }
+                        prefs.addNumber(n)
+                        prefs.setAdminName(n, name)
+                        if (spec.original != null && !Prefs.samePhone(spec.original, n)) prefs.removeNumber(spec.original)
+                        smsAdmins = prefs.trustedNumbers
+                    }
+                    adminDialog = null
+                }) { Text(if (editing) "Salvar" else "Adicionar") }
+            },
+            dismissButton = { TextButton(onClick = { adminDialog = null }) { Text("Cancelar") } },
+        )
     }
 
     @Composable
@@ -367,18 +614,170 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun AntiRemovalCard() = SectionCard("Anti-remoção e disfarce", Icons.Filled.VisibilityOff) {
+        Text(
+            "Se o ladrão perceber o app, ele pode tentar tirar o administrador e desinstalar. Estas opções " +
+                "dificultam isso. A proteção de verdade contra desinstalação é o Device Owner (seção abaixo).",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        SwitchRow("Reagir na hora se mexerem no app (foto + modo furto)", reactOnTamper) { reactOnTamper = it }
+        SwitchRow("Esconder o ícone da tela inicial", disguised) { disguised = it }
+        Text(
+            "Com o ícone escondido, reabra o app discando *#*#${Disguise.SECRET_CODE}#*#* no discador, " +
+                "ou mande “abrirapp” pelo bot. Enquanto você mexe aqui, a autodefesa fica suspensa por 5 min " +
+                "para não travar você.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (!A11yService.connected()) {
+            Text(
+                "⚠️ Para reagir sem Device Owner, conceda a Acessibilidade (seção Permissões).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        SaveButton()
+    }
+
+    @Composable
     private fun NotificationsCard() = SectionCard("Notificações", Icons.Filled.Notifications) {
         SwitchRow("Espelhar as notificações do aparelho no Telegram", fwdNotif) { fwdNotif = it }
         Text(
-            "Exige conceder “acesso a notificações” (botão abaixo ou via Shizuku). Para separar por app, " +
-                "adicione o bot como admin de um supergrupo com tópicos e envie /grupo lá; depois, dentro de " +
-                "cada tópico, /topico <app>." +
-                (prefs.notifGroup.takeIf { it.isNotBlank() }?.let { g ->
-                    " Grupo atual: $g (${prefs.notifTopics.size} apps com tópico)."
-                } ?: ""),
+            "Exige conceder “acesso a notificações” (botão abaixo ou via Shizuku). Para separar por app em " +
+                "tópicos de um supergrupo, veja a seção abaixo.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text("Apps ignorados (notificações não são encaminhadas)", style = MaterialTheme.typography.titleSmall)
+        if (ignoredApps.isEmpty()) {
+            Text("Nenhum.", style = MaterialTheme.typography.bodyMedium)
+        } else {
+            ignoredApps.forEach { pkg ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(AppRemover.label(this@MainActivity, pkg), style = MaterialTheme.typography.bodyMedium)
+                        Text(pkg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                    }
+                    IconButton(onClick = { prefs.unignoreApps(listOf(pkg)); ignoredApps = prefs.notifIgnored }) {
+                        Icon(Icons.Filled.Delete, "Voltar a encaminhar")
+                    }
+                }
+            }
+        }
+        OutlinedButton(onClick = { openPicker(forIgnore = true) }) {
+            Icon(Icons.Filled.NotificationsOff, null); Spacer(Modifier.width(6.dp)); Text("Ignorar apps…")
+        }
+        Text(
+            "Dica: cada notificação no Telegram tem o botão “🔕 Ignorar”, e há os comandos ignorar/designorar.",
             style = MaterialTheme.typography.bodySmall,
         )
         SaveButton()
+    }
+
+    @Composable
+    private fun GroupCard() = SectionCard("Supergrupo de notificações (tópicos)", Icons.Filled.Forum) {
+        Text(
+            "Crie um grupo no Telegram, ative os Tópicos (Editar grupo → Tópicos) e adicione o bot como " +
+                "administrador com “Gerenciar tópicos”. Mande uma mensagem no grupo e toque em “Detectar grupo”. " +
+                "Vazio = notificações vão para o chat dos administradores.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Field(notifGroup, { notifGroup = it.trim() }, "Chat ID do supergrupo (-100…)")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = { detectGroup() }, modifier = Modifier.weight(1f)) { Text("Detectar grupo") }
+            OutlinedButton(onClick = { testGroup() }, modifier = Modifier.weight(1f)) { Text("Testar") }
+        }
+        SwitchRow("Criar um tópico automaticamente para cada app novo", autoTopic) { autoTopic = it }
+        Field(defaultTopic, { defaultTopic = it.filter { c -> c.isDigit() } },
+            "Tópico para apps sem tópico próprio (ID; vazio = Geral)", keyboard = KeyboardType.Number)
+
+        Text("Apps com tópico próprio", style = MaterialTheme.typography.titleSmall)
+        if (topicMap.isEmpty()) {
+            Text("Nenhum.", style = MaterialTheme.typography.bodyMedium)
+        } else {
+            topicMap.entries.sortedWith(compareBy({ it.value }, { AppRemover.label(this@MainActivity, it.key).lowercase() }))
+                .forEach { (pkg, t) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("${AppRemover.label(this@MainActivity, pkg)} → tópico $t", style = MaterialTheme.typography.bodyMedium)
+                            Text(pkg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                        }
+                        IconButton(onClick = { prefs.removeTopic(pkg); topicMap = prefs.notifTopics }) {
+                            Icon(Icons.Filled.Delete, "Remover")
+                        }
+                    }
+                }
+        }
+        OutlinedButton(onClick = { openTopicDialog() }) {
+            Icon(Icons.Filled.Add, null); Spacer(Modifier.width(6.dp)); Text("Vincular apps a um tópico…")
+        }
+        SaveButton()
+    }
+
+    /**
+     * Escolhe apps e o tópico. Com o ID vazio, o bot cria um tópico novo (com o nome do app)
+     * para cada app escolhido.
+     */
+    @Composable
+    private fun TopicDialog() {
+        val apps = pickerApps
+        val selected = remember { mutableStateListOf<String>() }
+        var topic by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showTopicDialog = false },
+            title = { Text("Vincular apps a um tópico") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = topic,
+                        onValueChange = { topic = it.filter { c -> c.isDigit() } },
+                        label = { Text("ID do tópico (vazio = criar um por app)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                    Text(
+                        "O ID aparece no link de uma mensagem do tópico: t.me/c/<grupo>/<ID do tópico>/<msg>. " +
+                            "Ou envie /topico <app> dentro do tópico.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(vertical = 6.dp),
+                    )
+                    if (apps == null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(22.dp)); Spacer(Modifier.width(12.dp)); Text("Carregando apps…")
+                        }
+                    } else {
+                        Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                            apps.forEach { (pkg, name) ->
+                                Row(
+                                    Modifier.fillMaxWidth().clickableNoRipple {
+                                        if (pkg in selected) selected.remove(pkg) else selected.add(pkg)
+                                    },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(checked = pkg in selected, onCheckedChange = {
+                                        if (it) selected.add(pkg) else selected.remove(pkg)
+                                    })
+                                    Spacer(Modifier.width(4.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(name + (topicMap[pkg]?.let { " (tópico $it)" } ?: ""), style = MaterialTheme.typography.bodyMedium)
+                                        Text(pkg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = apps != null && selected.isNotEmpty(),
+                    onClick = {
+                        showTopicDialog = false
+                        linkTopic(selected.toList(), topic.toLongOrNull())
+                    },
+                ) { Text(if (topic.isBlank()) "Criar tópicos" else "Vincular") }
+            },
+            dismissButton = { TextButton(onClick = { showTopicDialog = false }) { Text("Cancelar") } },
+        )
     }
 
     @Composable
@@ -442,6 +841,69 @@ class MainActivity : ComponentActivity() {
             }
             ActionButton("3. Ativar Device Owner via Shizuku") { confirmSetDo() }
         }
+    }
+
+    @Composable
+    private fun UpdatesCard() {
+        tick
+        SectionCard("Atualizações", Icons.Filled.SystemUpdate) {
+            Text("Versão instalada: ${Updater.currentVersionName(this@MainActivity)}",
+                style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "O app não está em loja: ele verifica sozinho (a cada dia) se há um release novo no GitHub " +
+                    "(${prefs.updateRepo}). Com Shizuku/root e a opção abaixo ligada, instala sozinho; " +
+                    "senão, apenas avisa.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            SwitchRow("Atualizar automaticamente (precisa Shizuku/root)", autoUpdate) { autoUpdate = it }
+            if (autoUpdate && !Shell.privileged()) {
+                Text("⚠️ Sem Shizuku/root agora: o app só vai avisar até isso estar disponível.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            OutlinedButton(onClick = { save(); checkUpdateNow() }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Filled.Refresh, null); Spacer(Modifier.width(6.dp)); Text("Verificar agora")
+            }
+        }
+    }
+
+    private fun checkUpdateNow() {
+        busy = "Verificando atualizações…"
+        Thread {
+            val cur = Updater.currentVersionName(this)
+            val rel = Updater.latest(prefs.updateRepo)
+            runOnUiThread {
+                busy = null
+                when {
+                    rel == null -> info = "Atualização" to "Não consegui verificar agora. Versão instalada: $cur."
+                    !Updater.isNewer(rel.version, cur) -> info = "Atualização" to "Você está na versão mais recente ($cur)."
+                    prefs.autoUpdate && Shell.privileged() && rel.apkUrl != null -> autoInstall(rel)
+                    else -> confirm = ConfirmSpec(
+                        "Nova versão ${rel.tag}",
+                        "Você tem $cur.\n\n" + rel.notes.take(300).ifBlank { "Toque em Abrir para ver o release." } +
+                            "\n\nAbrir a página para baixar?",
+                    ) { runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rel.pageUrl))) } }
+                }
+            }
+        }.start()
+    }
+
+    private fun autoInstall(rel: Updater.Release) {
+        busy = "Baixando ${rel.tag}…"
+        Thread {
+            val apk = Updater.download(this, rel)
+            if (apk == null) {
+                runOnUiThread { busy = null; info = "Atualização" to "Falhou ao baixar. Abra ${rel.pageUrl}" }
+                return@Thread
+            }
+            runOnUiThread { busy = "Instalando ${rel.tag}…" }
+            val (ok, out) = Shell.installApk(apk)
+            apk.delete()
+            runOnUiThread {
+                busy = null
+                info = "Atualização" to (if (ok) "✅ Atualizado para ${rel.tag}. O app vai reiniciar."
+                else "⚠️ Falha ao instalar: ${out.take(200)}\nBaixe em ${rel.pageUrl}")
+            }
+        }.start()
     }
 
     @Composable
@@ -548,10 +1010,14 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AppPickerDialog() {
         val apps = pickerApps
-        val selected = remember { mutableStateListOf<String>().apply { addAll(wipeSelection) } }
+        val forIgnore = pickerForIgnore
+        val recent = remember { prefs.recentNotifApps.toSet() }
+        val selected = remember {
+            mutableStateListOf<String>().apply { addAll(if (forIgnore) prefs.notifIgnored else wipeSelection) }
+        }
         AlertDialog(
             onDismissRequest = { showPicker = false },
-            title = { Text("Apps a remover no furto") },
+            title = { Text(if (forIgnore) "Ignorar notificações de…" else "Apps a remover no furto") },
             text = {
                 if (apps == null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -571,7 +1037,10 @@ class MainActivity : ComponentActivity() {
                                 })
                                 Spacer(Modifier.width(4.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(name, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        name + if (forIgnore && pkg in recent) " · notificou recentemente" else "",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
                                     Text(pkg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
                                 }
                             }
@@ -583,7 +1052,16 @@ class MainActivity : ComponentActivity() {
                 TextButton(
                     enabled = apps != null,
                     onClick = {
-                        wipeSelection.clear(); wipeSelection.addAll(selected); showPicker = false
+                        if (forIgnore) {
+                            // Aplica na hora (como os comandos do bot), sem depender do "Salvar".
+                            val now = prefs.notifIgnored
+                            prefs.unignoreApps(now - selected.toSet())
+                            prefs.ignoreApps(selected.toList())
+                            ignoredApps = prefs.notifIgnored
+                        } else {
+                            wipeSelection.clear(); wipeSelection.addAll(selected)
+                        }
+                        showPicker = false
                     },
                 ) { Text("OK") }
             },
@@ -621,9 +1099,8 @@ class MainActivity : ComponentActivity() {
             return false
         }
         prefs.botToken = token
-        prefs.chatId = chat
         prefs.smsPin = p
-        prefs.trustedNumber = trusted
+        prefs.accessPassword = accessPw.trim()
         prefs.autoStolenSim = autoSim
         prefs.autoStolenFailed = autoFailed
         prefs.failedThreshold = threshold.toIntOrNull() ?: 3
@@ -633,8 +1110,20 @@ class MainActivity : ComponentActivity() {
         prefs.blockReset = blockReset
         prefs.blockAirplaneAlways = blockAirplane
         prefs.forwardNotifications = fwdNotif
+        prefs.reactOnTamper = reactOnTamper
+        prefs.autoUpdate = autoUpdate
+        if (prefs.disguised != disguised) { prefs.disguised = disguised; Disguise.apply(this, disguised) }
         prefs.wipeAppsUninstall = wipeUninstall
         prefs.wipeApps = wipeSelection.joinToString(",")
+        val g = notifGroup.trim()
+        if (g.isNotEmpty() && !Regex("-\\d{5,20}").matches(g)) {
+            toast("O chat ID do supergrupo começa com - (ex.: -1001234567890)")
+            return false
+        }
+        prefs.notifGroup = g
+        prefs.notifAutoTopic = autoTopic && g.isNotEmpty()
+        prefs.notifDefaultTopic = defaultTopic.toLongOrNull() ?: 0L
+        loadedGroup = prefs.notifGroup
         Thread { Enforcer.applyBaseline(this) }.start()
         tick++
         return true
@@ -661,7 +1150,7 @@ class MainActivity : ComponentActivity() {
         val t = token.trim()
         if (t.isBlank()) return toast("Cole o token primeiro")
         if (GuardService.running) {
-            return toast("Com a proteção ativa, mande uma mensagem ao bot: ele responde com seu chat ID.")
+            return toast("Com a proteção ativa, a pessoa manda uma mensagem ao bot e você usa “admin add tg”.")
         }
         busy = "Procurando mensagem no bot…"
         Thread {
@@ -673,16 +1162,21 @@ class MainActivity : ComponentActivity() {
                     val c = m?.getJSONObject("chat")
                     if (c == null) "Mensagem inválida" else {
                         val id = c.getLong("id").toString()
-                        val list = Prefs.parseChatIds(chat)
-                        runOnUiThread { if (id !in list) chat = (list + id).joinToString(", ") }
-                        "Chat de ${c.optString("first_name")} detectado: $id" +
-                            if (id in list) " (já estava na lista)" else " (adicionado à lista)"
+                        val nome = listOfNotNull(
+                            c.optString("first_name").takeIf { it.isNotBlank() },
+                            c.optString("last_name").takeIf { it.isNotBlank() },
+                        ).joinToString(" ")
+                        val novo = id !in prefs.chatIds
+                        prefs.addChatId(id, nome)
+                        runOnUiThread { tgAdmins = prefs.chatIds }
+                        (if (novo) "Administrador adicionado: " else "Já estava na lista: ") +
+                            (nome.ifBlank { "chat $id" }) + " ($id)"
                     }
                 }
             } catch (e: Exception) {
                 "Erro: ${e.message}"
             }
-            runOnUiThread { busy = null; info = "Detectar chat ID" to msg }
+            runOnUiThread { busy = null; info = "Detectar administrador" to msg }
         }.start()
     }
 
@@ -709,18 +1203,109 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
-    private fun openPicker() {
+    private fun openPicker(forIgnore: Boolean = false) {
+        pickerForIgnore = forIgnore
         showPicker = true
+        // Para ignorar: primeiro os que notificaram por último e os já ignorados (inclui apps
+        // sem ícone na tela inicial, como serviços do sistema).
+        loadApps(if (forIgnore) (prefs.recentNotifApps + prefs.notifIgnored).distinct() else emptyList())
+    }
+
+    private fun openTopicDialog() {
+        if (notifGroup.isBlank()) return toast("Informe ou detecte o supergrupo primeiro")
+        showTopicDialog = true
+        loadApps()
+    }
+
+    /** Detecta o supergrupo pela última mensagem recebida num grupo. */
+    private fun detectGroup() {
+        val t = token.trim()
+        if (t.isBlank()) return toast("Configure o token do bot primeiro")
+        if (GuardService.running) {
+            return toast("Com a proteção ativa, envie /grupo dentro do grupo: o bot configura sozinho.")
+        }
+        busy = "Procurando mensagem de grupo…"
+        Thread {
+            val msg = try {
+                val updates = Telegram.getUpdates(t, 0, 0)
+                var found: org.json.JSONObject? = null
+                for (i in updates.length() - 1 downTo 0) {
+                    val u = updates.getJSONObject(i)
+                    val m = u.optJSONObject("message") ?: u.optJSONObject("my_chat_member") ?: continue
+                    val c = m.optJSONObject("chat") ?: continue
+                    if (c.optString("type") == "supergroup" || c.optString("type") == "group") { found = c; break }
+                }
+                if (found == null) "Nenhuma mensagem de grupo encontrada. Envie algo no grupo (ex.: /grupo) e tente de novo."
+                else {
+                    val id = found.getLong("id").toString()
+                    runOnUiThread { notifGroup = id }
+                    "Grupo “${found.optString("title")}” detectado: $id" +
+                        if (found.optBoolean("is_forum")) "" else
+                            "\n\n⚠️ Os tópicos não estão ativados neste grupo (ou ele ainda não virou supergrupo)."
+                }
+            } catch (e: Exception) {
+                "Erro: ${e.message}"
+            }
+            runOnUiThread { busy = null; info = "Detectar grupo" to msg }
+        }.start()
+    }
+
+    private fun testGroup() {
+        if (!save()) return
+        if (prefs.notifGroup.isBlank()) return toast("Informe o chat ID do supergrupo")
+        busy = "Enviando ao grupo…"
+        Thread {
+            val msg = try {
+                Telegram.sendMessage(prefs.botToken, prefs.notifGroup,
+                    "✅ Loc My Phone: as notificações vão chegar neste grupo.", null, prefs.notifDefaultTopic.takeIf { it > 0 })
+                "Mensagem enviada ao grupo."
+            } catch (e: Exception) {
+                "Erro: ${e.message}"
+            }
+            runOnUiThread { busy = null; info = "Testar grupo" to msg }
+        }.start()
+    }
+
+    /** Vincula os apps ao tópico [topic]; null = o bot cria um tópico por app. */
+    private fun linkTopic(pkgs: List<String>, topic: Long?) {
+        if (!save()) return
+        if (topic != null) {
+            pkgs.forEach { prefs.setTopic(it, topic) }
+            topicMap = prefs.notifTopics
+            return toast("${pkgs.size} app(s) vinculado(s) ao tópico $topic")
+        }
+        busy = "Criando tópicos…"
+        Thread {
+            val lines = pkgs.map { pkg ->
+                val name = AppRemover.label(this, pkg)
+                try {
+                    val id = Telegram.createForumTopic(prefs.botToken, prefs.notifGroup, name)
+                    prefs.setTopic(pkg, id)
+                    "✅ $name → tópico $id"
+                } catch (e: Exception) {
+                    "❌ $name: ${e.message}"
+                }
+            }
+            val hint = if (lines.any { it.startsWith("❌") })
+                "\n\nO bot precisa ser administrador do grupo com a permissão “Gerenciar tópicos”, e os tópicos " +
+                    "precisam estar ativados." else ""
+            runOnUiThread { busy = null; topicMap = prefs.notifTopics; info = "Criar tópicos" to lines.joinToString("\n") + hint }
+        }.start()
+    }
+
+    /** [first]: pacotes que aparecem no topo da lista, na ordem dada. */
+    private fun loadApps(first: List<String> = emptyList()) {
         pickerApps = null
         Thread {
             val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val apps = runCatching { packageManager.queryIntentActivities(launch, 0) }.getOrNull().orEmpty()
+            val launcher = runCatching { packageManager.queryIntentActivities(launch, 0) }.getOrNull().orEmpty()
                 .map { it.activityInfo.packageName }
                 .toSortedSet()
-                .filter { it != packageName }
+                .filter { it != packageName && it !in first }
                 .map { it to AppRemover.label(this, it) }
                 .sortedBy { it.second.lowercase() }
-            runOnUiThread { pickerApps = apps }
+            val top = first.filter { it != packageName }.map { it to AppRemover.label(this, it) }
+            runOnUiThread { pickerApps = top + launcher }
         }.start()
     }
 

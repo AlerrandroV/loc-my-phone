@@ -16,6 +16,8 @@ class NotifListener : NotificationListenerService() {
         val prefs = Prefs(this)
         if (!prefs.enabled || !prefs.forwardNotifications) return
         if (sbn.packageName == packageName) return // ignora as próprias
+        prefs.noteNotifApp(sbn.packageName)
+        if (prefs.isIgnored(sbn.packageName)) return // app na lista de ignorados
         val extras = sbn.notification?.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)

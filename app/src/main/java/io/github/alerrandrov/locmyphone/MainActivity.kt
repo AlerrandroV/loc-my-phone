@@ -74,6 +74,8 @@ class MainActivity : ComponentActivity() {
     private var blockAirplane by mutableStateOf(false)
     private var fwdNotif by mutableStateOf(false)
     private var disguised by mutableStateOf(false)
+    private var calcMode by mutableStateOf(false)
+    private var calcSecret by mutableStateOf("")
     private var reactOnTamper by mutableStateOf(true)
     private var autoUpdate by mutableStateOf(false)
     private var wipeUninstall by mutableStateOf(true)
@@ -194,6 +196,8 @@ class MainActivity : ComponentActivity() {
         blockAirplane = prefs.blockAirplaneAlways
         fwdNotif = prefs.forwardNotifications
         disguised = prefs.disguised
+        calcMode = prefs.calcMode
+        calcSecret = prefs.calcSecret
         reactOnTamper = prefs.reactOnTamper
         autoUpdate = prefs.autoUpdate
         wipeUninstall = prefs.wipeAppsUninstall
@@ -628,6 +632,26 @@ class MainActivity : ComponentActivity() {
                 "para não travar você.",
             style = MaterialTheme.typography.bodySmall,
         )
+        SwitchRow("Disfarçar o app como uma calculadora", calcMode) { calcMode = it }
+        if (calcMode) {
+            Field(
+                calcSecret, { calcSecret = it },
+                "Código secreto (digite e aperte = para abrir)",
+                keyboard = KeyboardType.Number,
+            )
+            Text(
+                "No modo calculadora o ícone vira “Calculadora” e abre uma calculadora de verdade. " +
+                    "Digite o código secreto e “=”: o app pede sua digital (ou a credencial/PIN) e abre o " +
+                    "painel. Qualquer outra conta é calculada normalmente.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                "Para o desbloqueio funcionar, cadastre uma digital no aparelho — ou defina um PIN em " +
+                    "Conexões → SMS como alternativa. Esconder o ícone (acima) tem prioridade e remove " +
+                    "também a calculadora.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         if (!A11yService.connected()) {
             Text(
                 "⚠️ Para reagir sem Device Owner, conceda a Acessibilidade (seção Permissões).",
@@ -1112,7 +1136,14 @@ class MainActivity : ComponentActivity() {
         prefs.forwardNotifications = fwdNotif
         prefs.reactOnTamper = reactOnTamper
         prefs.autoUpdate = autoUpdate
-        if (prefs.disguised != disguised) { prefs.disguised = disguised; Disguise.apply(this, disguised) }
+        if (calcMode && calcSecret.trim().length < 3) {
+            toast("Defina um código secreto de pelo menos 3 dígitos para a calculadora.")
+            return false
+        }
+        prefs.disguised = disguised
+        prefs.calcSecret = calcSecret
+        prefs.disguiseMode = if (calcMode) "calculator" else "none"
+        Disguise.refresh(this)
         prefs.wipeAppsUninstall = wipeUninstall
         prefs.wipeApps = wipeSelection.joinToString(",")
         val g = notifGroup.trim()

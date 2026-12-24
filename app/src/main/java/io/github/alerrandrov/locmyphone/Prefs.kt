@@ -265,6 +265,11 @@ class Prefs(ctx: Context) {
     // Anti-remoção / disfarce
     /** Ícone escondido da tela inicial (reabre pelo código secreto no discador ou por comando). */
     var disguised: Boolean get() = bool("disguised", false); set(v) { putBool("disguised", v) }
+    /** Disfarce do launcher: "none" (padrão) ou "calculator" (vira uma calculadora funcional). */
+    var disguiseMode: String get() = str("disguise_mode").ifBlank { "none" }; set(v) { putStr("disguise_mode", v) }
+    val calcMode: Boolean get() = disguiseMode == "calculator"
+    /** Sequência digitada antes do "=" que, na calculadora, pede a digital e abre o app. */
+    var calcSecret: String get() = str("calc_secret"); set(v) { putStr("calc_secret", v.trim()) }
     /** Reagir na hora se tentarem tirar o administrador ou desinstalar (foto + modo furto). */
     var reactOnTamper: Boolean get() = bool("react_tamper", true); set(v) { putBool("react_tamper", v) }
     /** Janela em que o dono está mexendo no app (não dispara a autodefesa). */

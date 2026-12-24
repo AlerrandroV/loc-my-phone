@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Loc My Phone</string>
+    <string name="calc_name">Calculadora</string>
     <string name="admin_desc">Permite bloquear a tela, detectar senhas erradas e apagar o aparelho remotamente.</string>
     <string name="a11y_desc">Permite controlar a interface remotamente (toques, cliques, leitura da tela) e proteger o app contra remoção quando o aparelho está em modo furto.</string>
 </resources>

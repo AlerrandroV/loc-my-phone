@@ -71,4 +71,9 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+
+    // Biometria (digital / credencial do aparelho) para o desbloqueio do disfarce.
+    implementation("androidx.biometric:biometric:1.1.0")
+    // Fragment moderno: CalculatorActivity é FragmentActivity (exigida pela biometria).
+    implementation("androidx.fragment:fragment:1.8.5")
 }

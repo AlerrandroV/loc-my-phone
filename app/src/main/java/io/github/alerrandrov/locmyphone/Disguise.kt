@@ -6,31 +6,52 @@ import android.content.Intent
 import android.content.pm.PackageManager
 
 /**
- * Esconde ou mostra o ícone do app na tela inicial, ligando/desligando o
- * "activity-alias" .Launcher (a entrada da gaveta de apps). A MainActivity em si
- * continua existindo, então o app pode ser reaberto por:
- *   - código secreto no discador: *#*#562436#*#*  (562436 = "LOCMP" no teclado);
- *   - comando "abrirapp" no Telegram ou "<PIN> abrirapp" por SMS.
+ * Controla como o app aparece na gaveta de apps, ligando/desligando "activity-alias":
+ *   - .Launcher     -> abre a MainActivity com o ícone/nome do Loc My Phone (padrão);
+ *   - .CalcLauncher -> abre a CalculatorActivity com cara de "Calculadora" (disfarce).
  *
- * Esconder o ícone é a defesa mais simples contra um ladrão casual: ele não
- * desinstala o que não encontra. Não substitui o Device Owner (ver README).
+ * Estados possíveis (ver [refresh]):
+ *   - escondido (Prefs.disguised): nenhum ícone na gaveta;
+ *   - calculadora (Prefs.calcMode): só o ícone de Calculadora;
+ *   - normal: só o ícone do Loc My Phone.
+ *
+ * A MainActivity continua existindo, então o app pode ser reaberto por:
+ *   - código secreto no discador: *#*#562436#*#*  (562436 = "LOCMP" no teclado);
+ *   - comando "abrirapp" no Telegram ou "<PIN> abrirapp" por SMS;
+ *   - no modo calculadora, digitando a sequência secreta e "=" (pede a digital).
  */
 object Disguise {
     const val SECRET_CODE = "562436"
 
-    private fun alias(ctx: Context) = ComponentName(ctx, "${ctx.packageName}.Launcher")
+    private fun main(ctx: Context) = ComponentName(ctx, "${ctx.packageName}.Launcher")
+    private fun calc(ctx: Context) = ComponentName(ctx, "${ctx.packageName}.CalcLauncher")
 
-    fun apply(ctx: Context, hidden: Boolean) {
-        val state = if (hidden) PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-        else PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+    private fun set(ctx: Context, cn: ComponentName, enabled: Boolean) {
+        val state = if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
         runCatching {
-            ctx.packageManager.setComponentEnabledSetting(alias(ctx), state, PackageManager.DONT_KILL_APP)
+            ctx.packageManager.setComponentEnabledSetting(cn, state, PackageManager.DONT_KILL_APP)
         }
     }
 
+    /** Reaplica o estado do ícone a partir das preferências. */
+    fun refresh(ctx: Context) {
+        val p = Prefs(ctx)
+        val hidden = p.disguised
+        val calcMode = p.calcMode
+        set(ctx, main(ctx), enabled = !hidden && !calcMode)
+        set(ctx, calc(ctx), enabled = !hidden && calcMode)
+    }
+
+    /** Compatível com os chamadores antigos: ajusta "escondido" e reaplica tudo. */
+    fun apply(ctx: Context, hidden: Boolean) {
+        if (Prefs(ctx).disguised != hidden) Prefs(ctx).disguised = hidden
+        refresh(ctx)
+    }
+
     fun isHidden(ctx: Context): Boolean = runCatching {
-        ctx.packageManager.getComponentEnabledSetting(alias(ctx)) ==
-            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        ctx.packageManager.getComponentEnabledSetting(main(ctx)) ==
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED && !Prefs(ctx).calcMode
     }.getOrDefault(false)
 
     /** Abre a tela de configurações do app (usado pelo código secreto e pelos comandos). */

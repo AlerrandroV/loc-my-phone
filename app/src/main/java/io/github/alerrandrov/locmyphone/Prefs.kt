@@ -125,7 +125,7 @@ class Prefs(ctx: Context) {
     }
 
     companion object {
-        const val DEFAULT_MAP_URL = "https://alerrandrov.github.io/loc-my-phone/"
+        const val DEFAULT_MAP_URL = "https://alerrandrov.github.io/loc-my-phone/docs/"
         const val DEFAULT_REPO = "AlerrandroV/loc-my-phone"
         private val CHAT_ID = Regex("-?\\d{1,20}")
 

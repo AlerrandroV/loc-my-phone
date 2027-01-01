@@ -63,6 +63,8 @@
  * lat/lon = graus × 100000; t = segundos Unix.
  */
 const SCALE = 100000;
+// Ignora mudanças de posição de até este tanto (metros): filtra o "tremido" do GPS parado.
+const MIN_MOVE_M = 10;
 
 function decode(s) {
   const pts = [];
@@ -92,6 +94,18 @@ function haversine(a, b) {
   const dLat = (b.lat - a.lat) * r, dLon = (b.lon - a.lon) * r;
   const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(x));
+}
+
+// Colapsa pontos consecutivos a até minM metros do último ponto mantido, para
+// ignorar o "tremido" do GPS parado. Mantém sempre o primeiro e a última posição.
+function thin(pts, minM) {
+  if (pts.length <= 2) return pts;
+  const out = [pts[0]];
+  for (let i = 1; i < pts.length - 1; i++) {
+    if (haversine(out[out.length - 1], pts[i]) > minM) out.push(pts[i]);
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
 }
 
 const fmtDate = new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
@@ -173,7 +187,7 @@ function render(pts) {
 
 function start() {
   const raw = dataFromUrl(location);
-  const pts = raw ? decode(raw) : [];
+  const pts = raw ? thin(decode(raw), MIN_MOVE_M) : [];
   if (pts.length) return render(pts);
   document.getElementById("summary").textContent = raw ? "Dados inválidos no endereço." : "Sem dados.";
   document.getElementById("empty").hidden = false;

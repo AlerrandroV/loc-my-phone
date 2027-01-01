@@ -207,6 +207,32 @@ class Commands(private val svc: GuardService) {
                 r.text("👁 Ícone de volta à tela inicial.")
             }
 
+            "calculadora", "calc", "calculator" -> {
+                val a = arg.trim()
+                when {
+                    a.isEmpty() -> r.text(
+                        "Disfarce de calculadora: ${if (prefs.calcMode) "ligado" else "desligado"}. " +
+                            "Ligue com \"calculadora <código>\" e desligue com \"calculadora off\".",
+                    )
+                    a.lowercase() in setOf("off", "desligar", "nao", "não", "normal", "0") -> {
+                        prefs.disguiseMode = "none"
+                        Disguise.refresh(svc)
+                        r.text("🧮 Disfarce de calculadora desligado; ícone normal de volta.")
+                    }
+                    else -> {
+                        val code = a.removePrefix("on").trim().ifBlank { prefs.calcSecret }
+                        if (code.length < 3) {
+                            r.text("Defina um código de pelo menos 3 dígitos: calculadora <código>.")
+                        } else {
+                            prefs.calcSecret = code
+                            prefs.disguiseMode = "calculator"
+                            Disguise.refresh(svc)
+                            r.text("🧮 Disfarce de calculadora ligado. Abra digitando $code e \"=\" (pede a digital/PIN).")
+                        }
+                    }
+                }
+            }
+
             "abrirapp", "painel", "openapp", "app" -> r.text(Disguise.openSettings(svc))
 
             "furto", "roubo", "roubado", "stolen", "perdido" -> {

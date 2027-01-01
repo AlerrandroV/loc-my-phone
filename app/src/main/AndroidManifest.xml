@@ -38,6 +38,7 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- Concedida uma única vez via Shizuku/adb: permite ligar o GPS sem Device Owner. -->
     <uses-permission
         android:name="android.permission.WRITE_SECURE_SETTINGS"
@@ -66,6 +67,27 @@
             android:targetActivity=".MainActivity"
             android:icon="@mipmap/ic_launcher"
             android:label="@string/app_name"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- Disfarce de calculadora: tela 100% funcional; a sequência secreta + "=" pede a digital. -->
+        <activity
+            android:name=".CalculatorActivity"
+            android:theme="@style/Theme.LocMyPhone"
+            android:exported="true" />
+
+        <!-- Entrada "Calculadora" na gaveta; ligada só no modo calculadora (Disguise). -->
+        <activity-alias
+            android:name=".CalcLauncher"
+            android:targetActivity=".CalculatorActivity"
+            android:icon="@mipmap/ic_calc"
+            android:roundIcon="@mipmap/ic_calc"
+            android:label="@string/calc_name"
+            android:enabled="false"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -115,7 +115,7 @@ class GuardService : Service() {
         scheduleUpdateCheck(120_000) // primeira verificação de atualização após 2 min
         if (Sms.pendingCount(this) > 0) Sms.scheduleRetry(this)
         LockOverlay.restoreIfNeeded(this)
-        if (prefs.disguised) Disguise.apply(this, true) // reaplica após reinstalar/reiniciar
+        Disguise.refresh(this) // reaplica o ícone (escondido/calculadora) após reinstalar/reiniciar
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

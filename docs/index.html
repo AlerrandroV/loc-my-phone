@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<meta name="referrer" content="no-referrer">
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <title>Loc My Phone – trajeto</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <style>
@@ -118,8 +118,11 @@ function render(pts) {
     (pts.length > 1 ? ` (${dur(last.t - first.t)}) · ${km(dist)} percorridos` : "");
 
   const map = L.map("map");
-  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 19, attribution: "&copy; OpenStreetMap",
+  // Esri (ArcGIS Online): tiles de rua sem chave, que não bloqueiam como o servidor
+  // de tiles do próprio OSM (política de uso mais estrita).
+  L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
+    maxZoom: 19,
+    attribution: "Tiles &copy; Esri &mdash; Esri, HERE, Garmin, &copy; OpenStreetMap contributors",
   }).addTo(map);
 
   const ll = pts.map(p => [p.lat, p.lon]);
